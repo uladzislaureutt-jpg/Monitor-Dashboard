@@ -700,6 +700,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(&format!("Monitor {}", app.package_info().version))?;
+            }
             let app_data_dir = app.path().app_data_dir()?;
             let db_path = app_data_dir.join("monitor-dashboard.sqlite3");
             db::initialize_database(&db_path).map_err(std::io::Error::other)?;

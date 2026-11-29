@@ -84,7 +84,7 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
         </div>
       </article>
       <article className="panel world-publications-panel" aria-label={be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}>
-        <div className="panel-head"><div><h3>{be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}</h3><p>{be ? "Увайшлі ў трэнды · публікацыі за апошнія 24 гадзіны." : "Вошли в тренды · публикации за последние 24 часа."}</p></div></div>
+        <div className="panel-head"><div><h3>{be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}</h3><p>{be ? "Удзельнікі трэндаў за 24 гадзіны. Без даты публікацыі — паводле першага выяўлення." : "Участники трендов за 24 часа. Без даты публикации — по первому обнаружению."}</p></div></div>
         <div className="world-source-list">{sources.map(source => <SourceHeadlines key={source.id} source={source} revision={`${overview?.generatedAt ?? ""}:${revision}`} />)}</div>
       </article>
     </section>

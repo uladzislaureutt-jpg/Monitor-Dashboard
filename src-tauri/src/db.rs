@@ -148,6 +148,12 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (14)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
+    if current < 15 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(include_str!("../migrations/0015_world_dates_and_translations.sql")).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (15)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -345,7 +351,7 @@ fn period_clause(alias: &str, parameter: &str) -> String {
 fn monitor_period_clause(monitor_key: &str, alias: &str, parameter: &str) -> String {
     let dated = period_clause(alias, parameter);
     if monitor_key == "world_trends" {
-        format!("(({parameter} IS NULL AND {alias}.published_at IS NULL) OR {dated})")
+        format!("(datetime(COALESCE({alias}.published_at,{alias}.first_seen_at))<=datetime('now','+5 minutes') AND ({parameter} IS NULL OR datetime(COALESCE({alias}.published_at,{alias}.first_seen_at))>=datetime('now','-'||{parameter}||' days')))")
     } else { dated }
 }
 
@@ -1052,10 +1058,10 @@ pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::mod
                 ORDER BY datetime(COALESCE(r.started_at,r.imported_at)) DESC,r.id DESC LIMIT 1)
         ), counts AS (
             SELECT d.source_id,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-1 day') THEN 1 ELSE 0 END) AS day,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-7 days') THEN 1 ELSE 0 END) AS week,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-30 days') THEN 1 ELSE 0 END) AS month,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-365 days') THEN 1 ELSE 0 END) AS year,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-1 day') THEN 1 ELSE 0 END) AS day,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-7 days') THEN 1 ELSE 0 END) AS week,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-30 days') THEN 1 ELSE 0 END) AS month,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-365 days') THEN 1 ELSE 0 END) AS year,
                 COUNT(*) AS all_time
             FROM world_publication_ledger d
             WHERE 1=1

@@ -433,11 +433,12 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
             tx.execute("UPDATE documents SET preview_image_url=NULL WHERE id IN (SELECT document_id FROM monitor_items WHERE monitor_id=?1) AND (lower(preview_image_url) LIKE '%the-ap-default-image%' OR lower(preview_image_url) LIKE '%ap-default-image%' OR lower(preview_image_url) LIKE '%apnews-logo%')",params![monitor_id]).map_err(|e|e.to_string())?;
         }
         if let Some(translations) = parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object) {
-            let mut insert = tx.prepare("INSERT INTO world_headline_translations(original,translated) VALUES(?1,?2) ON CONFLICT(original) DO NOTHING").map_err(|e|e.to_string())?;
+            let mut insert = tx.prepare("INSERT INTO world_headline_translations(original,translated,revision) VALUES(?1,?2,?3) ON CONFLICT(original) DO UPDATE SET translated=excluded.translated,revision=excluded.revision WHERE excluded.revision>=world_headline_translations.revision").map_err(|e|e.to_string())?;
             for (original, value) in translations.iter().take(15000) {
                 if let Some(translated) = value.as_str() {
                     if !original.trim().is_empty() && original.chars().count() <= 350 && translated.chars().count() <= 700 && translated.chars().any(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё')) {
-                        insert.execute(params![original,translated]).map_err(|e|e.to_string())?;
+                        let revision=parsed.run_metrics.get("headline_translation_revisions").and_then(|v|v.get(original)).and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).unwrap_or(1);
+                        insert.execute(params![original,translated,revision]).map_err(|e|e.to_string())?;
                     }
                 }
             }
@@ -590,8 +591,9 @@ fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&
         }
     }
     tx.execute_batch(r#"
-        INSERT OR IGNORE INTO world_publication_ledger(document_uid,source_id,published_at)
-        SELECT d.document_uid,d.source_id,d.published_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL;
+        INSERT INTO world_publication_ledger(document_uid,source_id,published_at,first_observed_at)
+        SELECT d.document_uid,d.source_id,d.published_at,d.first_seen_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL
+        ON CONFLICT(document_uid) DO UPDATE SET published_at=COALESCE(excluded.published_at,world_publication_ledger.published_at),first_observed_at=COALESCE(world_publication_ledger.first_observed_at,excluded.first_observed_at);
     "#).map_err(|e|e.to_string())?;
     if parsed.run_metrics.get("publication_policy").and_then(Value::as_str)==Some("published_trend_members") {
         tx.execute("INSERT INTO app_settings(key,value) VALUES('world_trends.archive_policy.v1','selected') ON CONFLICT(key) DO UPDATE SET value='selected'",[]).map_err(|e|e.to_string())?;
@@ -607,7 +609,7 @@ fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&
                 if !valid{return Err("WORLD_MEMBERSHIP_DATE".into());}
                 tx.execute("INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at) VALUES(?1,?2,?3) ON CONFLICT(document_id) DO UPDATE SET first_selected_at=MIN(first_selected_at,excluded.first_selected_at),last_selected_at=MAX(last_selected_at,excluded.last_selected_at)",params![doc,first,last]).map_err(|e|e.to_string())?;
             }
-            tx.execute("INSERT OR IGNORE INTO world_publication_ledger(document_uid,source_id,published_at) SELECT d.document_uid,d.source_id,d.published_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL",[]).map_err(|e|e.to_string())?;
+            tx.execute("INSERT INTO world_publication_ledger(document_uid,source_id,published_at,first_observed_at) SELECT d.document_uid,d.source_id,d.published_at,d.first_seen_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL ON CONFLICT(document_uid) DO UPDATE SET published_at=COALESCE(excluded.published_at,world_publication_ledger.published_at),first_observed_at=COALESCE(world_publication_ledger.first_observed_at,excluded.first_observed_at)",[]).map_err(|e|e.to_string())?;
         }
     }
     let enabled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM app_settings WHERE key='world_trends.archive_policy.v1')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -636,7 +638,7 @@ fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&
         DELETE FROM documents WHERE id IN (SELECT id FROM world_cleanup_documents) AND NOT EXISTS(SELECT 1 FROM monitor_items mi WHERE mi.document_id=documents.id);
         DELETE FROM events WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND NOT EXISTS(SELECT 1 FROM event_items ei WHERE ei.event_id=events.id);
         DELETE FROM world_headline_translations WHERE NOT EXISTS(SELECT 1 FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' AND d.title=world_headline_translations.original);
-        UPDATE runs SET run_metrics_json=json_remove(run_metrics_json,'$.headline_translations_ru','$.selected_membership','$.published_trend_history','$.cached_publications')
+        UPDATE runs SET run_metrics_json=json_remove(run_metrics_json,'$.headline_translations_ru','$.headline_translation_revisions','$.selected_membership','$.published_trend_history','$.cached_publications')
           WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND json_valid(run_metrics_json);
         DELETE FROM world_cleanup_documents;
     "#).map_err(|e|format!("WORLD_ARCHIVE_CLEANUP: {e}"))?;
