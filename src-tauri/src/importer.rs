@@ -390,6 +390,16 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
     )?;
     if parsed.manifest.monitor.key == "world_trends" {
         ingest_world_trends(&tx, run_id, &parsed, &document_ids)?;
+        if let Some(translations) = parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object) {
+            let mut insert = tx.prepare("INSERT INTO world_headline_translations(original,translated) VALUES(?1,?2) ON CONFLICT(original) DO NOTHING").map_err(|e|e.to_string())?;
+            for (original, value) in translations.iter().take(15000) {
+                if let Some(translated) = value.as_str() {
+                    if !original.trim().is_empty() && original.chars().count() <= 350 && translated.chars().count() <= 700 && translated.chars().any(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё')) {
+                        insert.execute(params![original,translated]).map_err(|e|e.to_string())?;
+                    }
+                }
+            }
+        }
     }
     if parsed.manifest.files.full_texts.is_some() {
         ingest_full_texts(&tx, &parsed.full_texts, &document_ids)?;

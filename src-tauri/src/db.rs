@@ -136,6 +136,12 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (12)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
+    if current < 13 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS world_headline_translations (original TEXT PRIMARY KEY, translated TEXT NOT NULL);").map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (13)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -369,7 +375,7 @@ fn publication_select() -> String {
         SELECT
             mi.id,
             d.document_uid,
-            d.title,
+            CASE WHEN m.monitor_key=\'world_trends\' THEN COALESCE((SELECT translated FROM world_headline_translations WHERE original=d.title),d.title) ELSE d.title END,
             d.url,
             d.published_at,
             s.canonical_name,
@@ -891,6 +897,7 @@ pub fn list_publications(
         AND {period}
         AND (?3='' OR
              d.title LIKE '%' || ?3 || '%' OR
+             (m.monitor_key='world_trends' AND EXISTS(SELECT 1 FROM world_headline_translations ht WHERE ht.original=d.title AND ht.translated LIKE '%' || ?3 || '%')) OR
              COALESCE(d.excerpt,'') LIKE '%' || ?3 || '%' OR
              COALESCE(s.canonical_name,'') LIKE '%' || ?3 || '%' OR
              COALESCE(mi.category,'') LIKE '%' || ?3 || '%' OR

@@ -88,10 +88,6 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
         <div className="world-source-list">{sources.map(source => <SourceHeadlines key={source.id} source={source} revision={`${overview?.generatedAt ?? ""}:${revision}`} />)}</div>
       </article>
     </section>
-    <section className="panel world-catalog-panel" aria-label={be ? "Крыніцы" : "Источники"}>
-      <div className="panel-head"><div><h3>{be ? "Крыніцы" : "Источники"}</h3><p>{be ? "Унікальныя публікацыі паводле часу выхаду. Каталог абнаўляецца разам з маніторынгам." : "Уникальные публикации по времени выхода. Каталог обновляется вместе с мониторингом."}</p></div></div>
-      <div className="table-wrap"><table className="sources-table world-source-table"><thead><tr><th>{be ? "Рэдакцыя" : "Редакция"}</th><th>1 {be ? "дзень" : "день"}</th><th>7 {be ? "дзён" : "дней"}</th><th>30 {be ? "дзён" : "дней"}</th><th>365 {be ? "дзён" : "дней"}</th><th>{be ? "Увесь час" : "Всё время"}</th></tr></thead><tbody>{sources.map(source => <tr key={source.id}><td><b>{source.name}</b><small>{source.domain}</small></td><td>{source.day}</td><td>{source.week}</td><td>{source.month}</td><td>{source.year}</td><td>{source.allTime}</td></tr>)}</tbody></table></div>
-    </section>
     <section className="panel recent-panel"><div className="panel-head"><div><h3>{be ? "Апошнія матэрыялы" : "Последние материалы"}</h3><p>{be ? "Новыя публікацыі рэдакцый, у тым ліку па-за пацверджанымі трэндамі." : "Новые публикации редакций, в том числе вне подтверждённых трендов."}</p></div><button className="secondary-button" onClick={onOpenArchive}>{be ? "Перайсці ў архіў" : "Перейти в архив"}</button></div><div className="recent-list">{(data?.recent ?? []).map(item => <PublicationCard key={item.id} item={item} compact />)}{!loading && !data?.recent.length && <div className="empty-state">{be ? "Публікацый пакуль няма." : "Публикаций пока нет."}</div>}</div></section>
   </div>;
 }
