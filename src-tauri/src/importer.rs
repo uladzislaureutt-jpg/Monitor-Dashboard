@@ -390,6 +390,18 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
     )?;
     if parsed.manifest.monitor.key == "world_trends" {
         ingest_world_trends(&tx, run_id, &parsed, &document_ids)?;
+        if parsed.run_metrics.get("quality_revision").and_then(Value::as_i64).unwrap_or(0)>=2 {
+            if let Some(invalid)=parsed.run_metrics.get("invalidated_trend_snapshots").and_then(Value::as_array) {
+                for row in invalid.iter().take(100) {
+                    if let (Some(number),Some(trend))=(row.get("run_number").and_then(Value::as_i64),row.get("trend_id").and_then(Value::as_str)) {
+                        if trend.starts_with("wt:") {
+                            tx.execute("DELETE FROM world_trend_snapshots WHERE trend_id=?1 AND run_id IN (SELECT id FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4)",params![trend,monitor_id,number,run_id]).map_err(|e|e.to_string())?;
+                        }
+                    }
+                }
+            }
+            tx.execute("UPDATE documents SET preview_image_url=NULL WHERE id IN (SELECT document_id FROM monitor_items WHERE monitor_id=?1) AND (lower(preview_image_url) LIKE '%the-ap-default-image%' OR lower(preview_image_url) LIKE '%ap-default-image%' OR lower(preview_image_url) LIKE '%apnews-logo%')",params![monitor_id]).map_err(|e|e.to_string())?;
+        }
         if let Some(translations) = parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object) {
             let mut insert = tx.prepare("INSERT INTO world_headline_translations(original,translated) VALUES(?1,?2) ON CONFLICT(original) DO NOTHING").map_err(|e|e.to_string())?;
             for (original, value) in translations.iter().take(15000) {
@@ -851,7 +863,7 @@ fn ingest_publications(
         let preserve_event=item.provenance.as_ref().and_then(|v|v.get("report")).and_then(Value::as_str)==Some("L-News-Assistant")
             && item.event.signature.is_none()
             && tx.query_row("SELECT EXISTS(SELECT 1 FROM event_items ei JOIN events e ON e.id=ei.event_id WHERE ei.monitor_item_id=?1 AND e.event_signature IS NOT NULL)",params![monitor_item_db_id],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?!=0;
-        if item.provenance.as_ref().and_then(|value|value.get("report")).and_then(Value::as_str)==Some("L-News-Assistant") {
+        if monitor_key=="world_trends" || item.provenance.as_ref().and_then(|value|value.get("report")).and_then(Value::as_str)==Some("L-News-Assistant") {
             if let Some(superseded) = item.provenance.as_ref().and_then(|value| value.get("superseded_document_ids")).and_then(Value::as_array) {
                 crate::identity::merge_collector_duplicates(tx,monitor_id,monitor_item_db_id,document_db_id,&aliases,superseded)?;
             }

@@ -85,3 +85,30 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT title FROM documents WHERE document_uid='wt-doc:a0-0'",[],|r|r.get::<_,String>(0)).unwrap(),"Actual publication 0");
  drop(conn);fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]fn world_quality_revision_retracts_only_invalid_snapshot_and_reconciles_aliases(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut first=package(&path,1,0,11);
+ let mut duplicate=first["publications"][0].clone();
+ duplicate["document_id"]=json!("wt-doc:duplicate");
+ duplicate["monitor_item_id"]=json!("wt-item:duplicate");
+ duplicate["publication"]["url"]=json!("https://s0.example.org/duplicate");
+ duplicate["publication"]["normalized_url"]=json!("https://s0.example.org/duplicate");
+ first["publications"].as_array_mut().unwrap().push(duplicate);
+ first["run_metrics"]["final_publications"]=json!(4);
+ let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ let mut second=package(&path,2,0,11);
+ second["trends"][0]["id"]=json!("wt:corrected");
+ second["run_metrics"]["quality_revision"]=json!(2);
+ second["run_metrics"]["invalidated_trend_snapshots"]=json!([{"run_number":1,"trend_id":"wt:invalid"}]);
+ let conn=db::open_database(&path).unwrap();
+ conn.execute("UPDATE world_trend_snapshots SET trend_id='wt:invalid'",[]).unwrap();
+ drop(conn);
+ second["publications"][0]["provenance"]=json!({"url_aliases":["https://s0.example.org/duplicate"],"superseded_document_ids":["wt-doc:duplicate"]});
+ let zip=zip_bundle(&dir,&second);importer::import_bundle(&path,&zip).unwrap();
+ let view=db::world_trends_overview(&path,1).unwrap();
+ assert_eq!(view.trends.len(),1);assert_eq!(view.trends[0].id,"wt:corrected");
+ assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),3);
+ assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,3);
+ fs::remove_dir_all(dir).unwrap();
+}

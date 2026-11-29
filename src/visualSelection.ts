@@ -24,11 +24,17 @@ export function visualImageKey(value: string): string {
   } catch { return value; }
 }
 
+export function isPublisherPlaceholder(value: string): boolean {
+  let decoded = value.toLowerCase();
+  try { decoded=decodeURIComponent(decoded); } catch { /* malformed URI */ }
+  return /(?:the-ap-default-image|ap-default-image|apnews-logo|default[-_]?social|social[-_]?default|no[-_]?image|placeholder|site[-_]?logo)/i.test(decoded);
+}
+
 export function chooseVisuals(items: PublicationSummary[], limit: number, diverse: boolean): PublicationSummary[] {
   const seenImages = new Set<string>(), seenTitles = new Set<string>(), seenDocs = new Set<string>();
   const unique: PublicationSummary[] = [];
   for (const item of items) {
-    if (!item.previewImageUrl) continue;
+    if (!item.previewImageUrl || isPublisherPlaceholder(item.previewImageUrl)) continue;
     const image = visualImageKey(item.previewImageUrl);
     const title = item.title.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (seenImages.has(image) || seenDocs.has(item.documentUid) || (title && seenTitles.has(title))) continue;
@@ -44,11 +50,25 @@ export function chooseVisuals(items: PublicationSummary[], limit: number, divers
     bucket.push(item); buckets.set(source, bucket);
   }
   const result: PublicationSummary[] = [];
+  const events = new Set<string>();
+  const eventKey = (item:PublicationSummary) => (item.eventObject || item.title).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  for (const bucket of buckets.values()) {
+    const i=bucket.findIndex(item=>item.eventObject && !events.has(eventKey(item)));
+    if(i>=0) { const item=bucket.splice(i,1)[0]; result.push(item);events.add(eventKey(item)); }
+    if(result.length===limit) return result;
+  }
+  for (const bucket of buckets.values()) {
+    if(result.some(item=>item.source.toLocaleLowerCase()===bucket[0]?.source.toLocaleLowerCase())) continue;
+    const i=bucket.findIndex(item=>!events.has(eventKey(item)));
+    if(i>=0){const item=bucket.splice(i,1)[0];result.push(item);events.add(eventKey(item));}
+    if(result.length===limit) return result;
+  }
   while (result.length < limit) {
     let added = false;
     for (const bucket of buckets.values()) {
-      const item = bucket.shift();
-      if (item) { result.push(item); added = true; }
+      const i = bucket.findIndex(item=>!events.has(eventKey(item)));
+      const item = i>=0 ? bucket.splice(i,1)[0] : undefined;
+      if (item) { result.push(item); events.add(eventKey(item)); added = true; }
       if (result.length === limit) break;
     }
     if (!added) break;

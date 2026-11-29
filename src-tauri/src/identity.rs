@@ -194,8 +194,9 @@ pub fn merge_collector_duplicates(
     duplicate_uids: &[serde_json::Value],
 ) -> Result<(), String> {
     let keys: Vec<_> = urls.iter().map(|url| url_key(url)).collect();
+    let world: bool = conn.query_row("SELECT monitor_key='world_trends' FROM monitors WHERE id=?1",[monitor_id],|r|r.get(0)).map_err(|e|e.to_string())?;
     for uid in duplicate_uids.iter().filter_map(serde_json::Value::as_str) {
-        if !uid.starts_with("lapi_") {
+        if !(if world { uid.starts_with("wt-doc:") } else { uid.starts_with("lapi_") }) {
             continue;
         }
         let row: Option<(i64, i64, String, String)> = conn.query_row(
@@ -210,6 +211,11 @@ pub fn merge_collector_duplicates(
         let Some((old_item, old_document, old_url, old_uid)) = row else { continue; };
         if !keys.contains(&url_key(&old_url)) {
             continue;
+        }
+        if world {
+            let same_source:bool=conn.query_row("SELECT a.source_id=b.source_id FROM documents a,documents b WHERE a.id=?1 AND b.id=?2",params![document_id,old_document],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !same_source { continue; }
+            conn.execute("UPDATE world_trend_snapshots SET document_ids_json=(SELECT json_group_array(v) FROM (SELECT DISTINCT CASE WHEN value=?2 THEN ?1 ELSE value END AS v FROM json_each(document_ids_json))) WHERE run_id IN (SELECT id FROM runs WHERE monitor_id=?3) AND EXISTS(SELECT 1 FROM json_each(document_ids_json) WHERE value=?2)",params![document_id,old_document,monitor_id]).map_err(|e|e.to_string())?;
         }
         merge_document(conn, item_id, document_id, old_item, old_document, &old_uid, &old_url)?;
         if uid != old_uid {
