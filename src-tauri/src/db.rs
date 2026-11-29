@@ -1083,15 +1083,15 @@ pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::mod
         .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     let mut stmt=conn.prepare(r#"
         WITH all_snapshots AS (
-            SELECT t.trend_id,t.title,t.summary,t.source_count,t.score,t.document_ids_json,r.started_at
+            SELECT t.trend_id,t.title,t.summary,t.source_count,t.score,t.document_ids_json,r.started_at,r.run_number AS revision
             FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id JOIN monitors m ON m.id=r.monitor_id
             WHERE m.monitor_key='world_trends' AND r.dry_run=0
               AND datetime(r.started_at)>=datetime('now','-'||?1||' days')
             UNION ALL
-            SELECT trend_id,title,summary,source_count,score,document_ids_json,snapshot_at AS started_at
+            SELECT trend_id,title,summary,source_count,score,document_ids_json,snapshot_at AS started_at,0 AS revision
             FROM world_trend_history WHERE datetime(snapshot_at)>=datetime('now','-'||?1||' days')
         ), snapshots AS (
-            SELECT *,ROW_NUMBER() OVER(PARTITION BY trend_id ORDER BY datetime(started_at) DESC) AS position FROM all_snapshots
+            SELECT *,ROW_NUMBER() OVER(PARTITION BY trend_id ORDER BY datetime(started_at) DESC,revision DESC) AS position FROM all_snapshots
         ) SELECT trend_id,title,summary,source_count,started_at,document_ids_json
           FROM snapshots WHERE position=1 ORDER BY datetime(started_at) DESC,score DESC,trend_id
     "#).map_err(|e|e.to_string())?;

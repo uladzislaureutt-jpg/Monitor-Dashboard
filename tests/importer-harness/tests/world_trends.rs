@@ -187,6 +187,16 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT translated FROM world_headline_translations WHERE original='Actual publication 0'",[],|r|r.get::<_,String>(0)).unwrap(),"Спасший людей мужчина получил награду");assert_eq!(conn.query_row("SELECT title FROM documents WHERE document_uid='wt-doc:a0-0'",[],|r|r.get::<_,String>(0)).unwrap(),"Actual publication 0");drop(conn);fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]fn translated_republication_with_same_analysis_time_prefers_newer_packet(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut first=package(&path,5,0,11);first["trends"][0]["title"]=json!("Неудачная старая формулировка");
+ let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ let mut next=first.clone();next["manifest"]["run"]["run_number"]=json!(6);next["manifest"]["run"]["github_run_id"]=json!("6");next["trends"][0]["title"]=json!("Исправленный русский заголовок");
+ let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends[0].title,"Исправленный русский заголовок");
+ fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]fn translated_titles_enrich_existing_archive_without_overwriting_originals(){
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let first=package(&path,1,0,11);let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
