@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { monitors } from "./monitor-config.ts";
 import { filterLMonitorBundle } from "./l-monitor-bundle.ts";
+import { filterWorldBundle } from "./world-bundle.ts";
 import {
   FALLBACK_BUCKET, FALLBACK_MAX_BYTES, FALLBACK_ID_BASE, fallbackArtifactId,
   fallbackRunFromId, fallbackPath, isValidFallbackName,
@@ -320,6 +321,10 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    if (monitorKey === 'world_trends' && versionAtLeast(appVersion,'0.9.54') && payload?.world_cache && typeof payload.world_cache==='object') {
+      try { bytes=await filterWorldBundle(bytes,payload.world_cache); }
+      catch { return json({error:'WORLD_DELTA_FAILED'},502); }
+    }
     return json({
       ok: true,
       monitor_key: monitorKey,
@@ -333,3 +338,4 @@ Deno.serve(async (req: Request) => {
 
   return json({ error: "UNKNOWN_ACTION" }, 400);
 });
+

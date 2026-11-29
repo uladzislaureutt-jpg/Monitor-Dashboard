@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { useMonitorAccess } from "../access";
 import { LNewsAssistant } from "../components/LNewsAssistant";
 import { desktopApi } from "../api";
+import { WorldSourceCatalog } from "../components/WorldSourceCatalog";
 import { AdminNotebook } from "../components/AdminNotebook";
 import { adminAccessAction, getAdminSnapshot, loadWorkroomConfig, publishDashboardFallback } from "../workroom";
 
@@ -206,6 +207,7 @@ export function DataView({
         </tr>)}</tbody>
       </table></div>
     </section>
+    {monitorKey === "world_trends" && <WorldSourceCatalog />}
     <section className="panel db-path">
       <span>{t("data.sqliteShared")}</span><code title={stats?.databasePath}>{stats?.databasePath ?? t("status.initializing")}</code>
       {stats?.databasePath && <details className="sync-note">

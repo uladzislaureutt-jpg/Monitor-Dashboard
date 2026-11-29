@@ -69,7 +69,7 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
   return <div className="view-stack world-trends-view">
     <section className="view-heading world-heading"><div><div className="eyebrow dark">WORLD TRENDS</div><h2>{be ? "Сусветны інфармацыйны парадак дня" : "Мировая информационная повестка"}</h2><p>{sources.length} {be ? "рэдакцый · трэнд пацвярджаюць не менш за тры" : "редакций · тренд подтверждают не менее трёх"}{updated && <> · {updated} {be ? "па Мінску" : "по Минску"}</>}</p></div><button className="secondary-button" disabled={syncBusy} onClick={onSync}>{syncBusy ? (be ? "Абнаўленне…" : "Обновление…") : (be ? "Абнавіць" : "Обновить")}</button></section>
     {error && <div className="notice error" role="alert">{error}</div>}
-    <VisualStories items={data?.visuals ?? []} maxItems={6} row />
+    <VisualStories items={data?.visuals ?? []} maxItems={6} diverse />
     <section className="world-overview-grid">
       <article className="panel world-trends-panel" aria-label="World News Trends">
         <div className="panel-head world-panel-head"><div><h3>World News Trends</h3><p>{be ? "Галоўныя сюжэты і публікацыі рэдакцый, якія іх асвятляюць." : "Главные сюжеты и публикации редакций, которые их освещают."}</p></div><div className="period-selector compact" role="group" aria-label={be ? "Перыяд трэндаў" : "Период трендов"}>{([1, 3, 7] as const).map(days => <button key={days} className={period === days ? "active" : ""} aria-pressed={period === days} onClick={() => setPeriod(days)}>{days} {days === 1 ? (be ? "дзень" : "день") : (days === 3 ? (be ? "дні" : "дня") : (be ? "дзён" : "дней"))}</button>)}</div></div>
@@ -77,21 +77,18 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
           {overview?.trends.map(trend => <article className="story-card world-story-card" key={trend.id}>
             <div className="world-trend-meta"><span className="status-pill">{trend.sourceCount} {be ? "рэдакцый" : "редакций"}</span><time dateTime={trend.lastSeenAt}>{new Date(trend.lastSeenAt).toLocaleDateString(formatLocale, { day: "numeric", month: "short" })}</time></div>
             <h4 className="story-title">{trend.title}</h4><p className="world-trend-summary">{trend.summary}</p>
-            <div className="story-related">{trend.publications.map(item => <button key={item.documentUid} onClick={() => void desktopApi.openUrl(item.url)}><span>{item.source}</span><b>{item.title}</b></button>)}</div>
+            <div className="story-related">{trend.publications.map(item => <button key={item.documentUid} onClick={() => void desktopApi.openUrl(item.url)}><span>{item.source}{item.hasFullText && <small title={be ? "Поўны тэкст захаваны для працы ў аглядзе" : "Полный текст сохранён для работы в обзоре"}> · {be ? "тэкст захаваны" : "текст сохранён"}</small>}</span><b>{item.title}</b></button>)}</div>
           </article>)}
           {!fetching && !overview?.trends.length && <div className="empty-state">{be ? "За абраны перыяд няма пацверджаных трэндаў." : "За выбранный период нет подтверждённых трендов."}</div>}
           {fetching && !overview && <div className="empty-state">{be ? "Загрузка трэндаў…" : "Загрузка трендов…"}</div>}
         </div>
       </article>
       <article className="panel world-publications-panel" aria-label={be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}>
-        <div className="panel-head"><div><h3>{be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}</h3><p>{be ? "За апошнія 24 гадзіны · націсніце назву рэдакцыі." : "За последние 24 часа · нажмите название редакции."}</p></div></div>
+        <div className="panel-head"><div><h3>{be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}</h3><p>{be ? "Увайшлі ў трэнды · публікацыі за апошнія 24 гадзіны." : "Вошли в тренды · публикации за последние 24 часа."}</p></div></div>
         <div className="world-source-list">{sources.map(source => <SourceHeadlines key={source.id} source={source} revision={`${overview?.generatedAt ?? ""}:${revision}`} />)}</div>
       </article>
     </section>
-    <section className="panel world-catalog-panel" aria-label={be ? "Крыніцы" : "Источники"}>
-      <div className="panel-head"><div><h3>{be ? "Крыніцы" : "Источники"}</h3><p>{be ? "Унікальныя публікацыі паводле часу выхаду. Каталог абнаўляецца разам з маніторынгам." : "Уникальные публикации по времени выхода. Каталог обновляется вместе с мониторингом."}</p></div></div>
-      <div className="table-wrap"><table className="sources-table world-source-table"><thead><tr><th>{be ? "Рэдакцыя" : "Редакция"}</th><th>1 {be ? "дзень" : "день"}</th><th>7 {be ? "дзён" : "дней"}</th><th>30 {be ? "дзён" : "дней"}</th><th>365 {be ? "дзён" : "дней"}</th><th>{be ? "Увесь час" : "Всё время"}</th></tr></thead><tbody>{sources.map(source => <tr key={source.id}><td><b>{source.name}</b><small>{source.domain}</small></td><td>{source.day}</td><td>{source.week}</td><td>{source.month}</td><td>{source.year}</td><td>{source.allTime}</td></tr>)}</tbody></table></div>
-    </section>
-    <section className="panel recent-panel"><div className="panel-head"><div><h3>{be ? "Апошнія матэрыялы" : "Последние материалы"}</h3><p>{be ? "Новыя публікацыі рэдакцый, у тым ліку па-за пацверджанымі трэндамі." : "Новые публикации редакций, в том числе вне подтверждённых трендов."}</p></div><button className="secondary-button" onClick={onOpenArchive}>{be ? "Перайсці ў архіў" : "Перейти в архив"}</button></div><div className="recent-list">{(data?.recent ?? []).map(item => <PublicationCard key={item.id} item={item} compact />)}{!loading && !data?.recent.length && <div className="empty-state">{be ? "Публікацый пакуль няма." : "Публикаций пока нет."}</div>}</div></section>
+    <section className="panel recent-panel"><div className="panel-head"><div><h3>{be ? "Апошнія матэрыялы" : "Последние материалы"}</h3><p>{be ? "Адабраныя публікацыі пацверджаных трэндаў. Архіў захоўваецца 14 дзён; матэрыялы ў працы застаюцца." : "Отобранные публикации подтверждённых трендов. Архив хранится 14 дней; материалы в работе сохраняются."}</p></div><button className="secondary-button" onClick={onOpenArchive}>{be ? "Перайсці ў архіў" : "Перейти в архив"}</button></div><div className="recent-list">{(data?.recent ?? []).map(item => <PublicationCard key={item.id} item={item} compact />)}{!loading && !data?.recent.length && <div className="empty-state">{be ? "Публікацый пакуль няма." : "Публикаций пока нет."}</div>}</div></section>
   </div>;
 }
+

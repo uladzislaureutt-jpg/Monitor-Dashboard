@@ -1,9 +1,14 @@
 import {createRoot} from 'react-dom/client';
+import {WorldSourceCatalog} from '../../src/components/WorldSourceCatalog';
 import {WorldTrendsView} from '../../src/views/WorldTrendsView';
 import {I18nProvider} from '../../src/i18n';
 import {dashboard} from './fixtures';
 import '../../src/styles.css';
+import {installAppZoom} from '../../src/appZoom';
+import {publication} from './fixtures';
 window.localStorage.setItem('monitor-dashboard-locale','ru');
 const params=new URLSearchParams(location.search);
-const data=params.has('photos')?{...dashboard,visuals:dashboard.recent.map(item=>({...item,previewImageUrl:params.has('broken')?'/tests/world-ui/unavailable-photo':'/tests/world-ui/photo.svg'}))}:dashboard;
-createRoot(document.getElementById('root')!).render(<I18nProvider><main style={{padding:24,maxWidth:1500,margin:'auto'}}><WorldTrendsView data={data} loading={false} onOpenArchive={()=>{document.body.dataset.archive='world_trends'}} onSync={()=>{document.body.dataset.synced='true'}} syncBusy={false}/></main></I18nProvider>);
+const picture=(id:number,source:string,asset:string)=>({...publication(id,source),previewImageUrl:params.has('broken')?'/tests/world-ui/unavailable-photo':'/tests/world-ui/photo.svg?asset='+asset});
+const data=params.has('photos')?{...dashboard,visuals:[picture(10,'BBC','one'),picture(11,'BBC','one'),picture(12,'BBC','two'),picture(13,'BBC','three'),picture(14,'Euronews','four'),picture(15,'Kyodo','five'),picture(16,'Al Jazeera','six'),{...picture(17,'Associated Press','seven'),previewImageUrl:'https://dims.apnews.com/default/?url=https%3A%2F%2Fassets.apnews.com%2Fthe-ap-default-image-2026.png'}]}:dashboard;
+installAppZoom();
+createRoot(document.getElementById('root')!).render(<I18nProvider><div className="app-shell with-world-trends"><header className="topbar">Monitor</header><div className="layout"><aside className="sidebar"><div>Navigation</div><div className="sidebar-spacer"/><div>Status</div></aside><main className="content">{params.has('catalog')?<WorldSourceCatalog/>:<WorldTrendsView data={data} loading={false} onOpenArchive={()=>{document.body.dataset.archive='world_trends'}} onSync={()=>{document.body.dataset.synced='true'}} syncBusy={false}/>}</main></div></div></I18nProvider>);

@@ -51,6 +51,7 @@ pub struct WorldSourceStats {
     pub month: i64,
     pub year: i64,
     pub all_time: i64,
+    pub found_day: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -402,3 +403,4 @@ pub struct SourceSummary {
     pub access_status: Option<String>,
     pub admission_status: Option<String>,
 }
+
