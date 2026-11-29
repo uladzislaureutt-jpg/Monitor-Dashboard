@@ -58,6 +58,9 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT COUNT(*) FROM world_trend_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),9);
  assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE preview_image_url IS NOT NULL",[],|r|r.get::<_,i64>(0)).unwrap(),119);
  assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE published_at IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),6);
+ let gallery=db::dashboard_overview(&path,"world_trends",None).unwrap().visuals;
+ assert!(gallery.len() <= 72);
+ let first:std::collections::HashSet<_>=gallery.iter().take(5).map(|p|p.source.as_str()).collect();assert!(first.len()>=3,"first gallery candidates should span newsrooms: {first:?}");
  assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"already_imported");drop(conn);fs::remove_dir_all(dir).unwrap();
 }
 #[test]fn unknown_dates_and_review_flags_have_consistent_archive_counters(){
@@ -67,4 +70,18 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let conn=db::open_database(&path).unwrap();conn.execute("INSERT INTO moderation_flags VALUES('world_trends','wt-doc:a0-0','editor','Editor',datetime('now'))",[]).unwrap();
  let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),4);assert_eq!(view.sources.iter().map(|s|s.day).sum::<i64>(),3);
  assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","",&[],"newest",30,0).unwrap().total,3);drop(conn);fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn translated_titles_enrich_existing_archive_without_overwriting_originals(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let first=package(&path,1,0,11);let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ let mut second=package(&path,2,0,11);
+ second["run_metrics"]["headline_translations_ru"]=json!({"Actual publication 0":"Русский заголовок"});
+ let zip=zip_bundle(&dir,&second);importer::import_bundle(&path,&zip).unwrap();
+ let view=db::world_trends_overview(&path,1).unwrap();
+ assert!(view.trends[0].publications.iter().any(|p|p.title=="Русский заголовок"));
+ let archive=db::list_publications(&path,"world_trends","Русский",None,"","","",&[],"newest",30,0).unwrap();
+ assert_eq!(archive.total,1);assert_eq!(archive.items[0].title,"Русский заголовок");
+ let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT title FROM documents WHERE document_uid='wt-doc:a0-0'",[],|r|r.get::<_,String>(0)).unwrap(),"Actual publication 0");
+ drop(conn);fs::remove_dir_all(dir).unwrap();
 }

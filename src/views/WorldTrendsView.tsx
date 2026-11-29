@@ -69,7 +69,7 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
   return <div className="view-stack world-trends-view">
     <section className="view-heading world-heading"><div><div className="eyebrow dark">WORLD TRENDS</div><h2>{be ? "Сусветны інфармацыйны парадак дня" : "Мировая информационная повестка"}</h2><p>{sources.length} {be ? "рэдакцый · трэнд пацвярджаюць не менш за тры" : "редакций · тренд подтверждают не менее трёх"}{updated && <> · {updated} {be ? "па Мінску" : "по Минску"}</>}</p></div><button className="secondary-button" disabled={syncBusy} onClick={onSync}>{syncBusy ? (be ? "Абнаўленне…" : "Обновление…") : (be ? "Абнавіць" : "Обновить")}</button></section>
     {error && <div className="notice error" role="alert">{error}</div>}
-    <VisualStories items={data?.visuals ?? []} maxItems={6} row />
+    <VisualStories items={data?.visuals ?? []} maxItems={6} diverse />
     <section className="world-overview-grid">
       <article className="panel world-trends-panel" aria-label="World News Trends">
         <div className="panel-head world-panel-head"><div><h3>World News Trends</h3><p>{be ? "Галоўныя сюжэты і публікацыі рэдакцый, якія іх асвятляюць." : "Главные сюжеты и публикации редакций, которые их освещают."}</p></div><div className="period-selector compact" role="group" aria-label={be ? "Перыяд трэндаў" : "Период трендов"}>{([1, 3, 7] as const).map(days => <button key={days} className={period === days ? "active" : ""} aria-pressed={period === days} onClick={() => setPeriod(days)}>{days} {days === 1 ? (be ? "дзень" : "день") : (days === 3 ? (be ? "дні" : "дня") : (be ? "дзён" : "дней"))}</button>)}</div></div>

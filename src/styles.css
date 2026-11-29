@@ -1694,3 +1694,20 @@ body { background: linear-gradient(180deg, #f7f1e7 0%, #eee5d7 100%); }
 .world-source-table th { font-size: 11px; }
 .world-source-table td { font-size: 12px; }
 .world-source-table td b { font-size: 13px; }
+
+/* 0.9.52: zoom-safe shell, independent of document length. */
+html, body, #root, .app-shell { min-height: var(--monitor-viewport-height, 100vh); }
+.layout { --sidebar-width: 210px; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: max(0px, calc(var(--monitor-viewport-height, 100vh) - 76px)); background: linear-gradient(to right, #21384c 0, #21384c var(--sidebar-width), transparent var(--sidebar-width)); }
+.sidebar { height: max(0px, calc(var(--monitor-viewport-height, 100vh) - 76px)); align-self: start; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.layout.event-trace-layout { grid-template-columns: minmax(0, 1fr); background: none; }
+.content { min-width: 0; max-width: none; }
+@media(max-width: 1100px) { .layout { --sidebar-width: 180px; } }
+.world-trends-view { min-width: 0; }
+.world-trends-view .visual-stories-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+.world-trends-view .visual-story { min-width: 0; min-height: 0; aspect-ratio: 16 / 10; }
+.world-trends-view .visual-story img { min-height: 0; height: 100%; }
+.world-trends-view .visual-story-copy b { overflow-wrap: anywhere; }
+.world-overview-grid > .panel { min-width: 0; }
+.world-story-list, .world-source-list { min-width: 0; max-height: clamp(350px, calc(var(--monitor-viewport-height, 100vh) - 200px), 820px); }
+.world-source-headlines summary b, .world-headline, .world-story-card .story-related button b { min-width: 0; overflow-wrap: anywhere; }
+@media(max-width: 1100px) { .world-story-list { max-height: none; } }

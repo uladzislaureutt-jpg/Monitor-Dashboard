@@ -375,7 +375,7 @@ fn publication_select() -> String {
         SELECT
             mi.id,
             d.document_uid,
-            CASE WHEN m.monitor_key=\'world_trends\' THEN COALESCE((SELECT translated FROM world_headline_translations WHERE original=d.title),d.title) ELSE d.title END,
+            CASE WHEN m.monitor_key='world_trends' THEN COALESCE((SELECT translated FROM world_headline_translations WHERE original=d.title),d.title) ELSE d.title END,
             d.url,
             d.published_at,
             s.canonical_name,
@@ -821,7 +821,20 @@ pub fn dashboard_overview(path: &Path, monitor_key: &str, period_days: Option<i6
         "{} WHERE m.monitor_key=?1 AND {} AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) AND NULLIF(TRIM(d.preview_image_url),'') IS NOT NULL ORDER BY COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at)) DESC, mi.id DESC {card_limit}",
         publication_select(), period
     );
-    let visuals = crate::perf::measure(path, "dashboard_visuals", monitor_key, || latest_overview_cards(&conn, &visuals_sql, monitor_key, period_days, &story_ids))?;
+    let visuals = crate::perf::measure(path, "dashboard_visuals", monitor_key, || {
+        if monitor_key != "world_trends" {
+            return latest_overview_cards(&conn, &visuals_sql, monitor_key, period_days, &story_ids);
+        }
+        // A bounded candidate pool, ordered by per-newsroom rank rather than
+        // global recency. Prefer confirmed world events within each newsroom.
+        let sql = format!(
+            "{} WHERE m.monitor_key=?1 AND {} AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) AND NULLIF(TRIM(d.preview_image_url),'') IS NOT NULL ORDER BY ROW_NUMBER() OVER (PARTITION BY d.source_id ORDER BY CASE WHEN mi.signal_type='world_trend' THEN 0 ELSE 1 END, COALESCE(datetime(d.published_at),datetime(d.last_seen_at),datetime(d.first_seen_at)) DESC, mi.id DESC), CASE WHEN mi.signal_type='world_trend' THEN 0 ELSE 1 END, COALESCE(datetime(d.published_at),datetime(d.last_seen_at),datetime(d.first_seen_at)) DESC, mi.id DESC LIMIT 72",
+            publication_select(), period
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![monitor_key, period_days], publication_row).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    })?;
 
     let recent_sql = format!(
         "{} WHERE m.monitor_key=?1 AND {} AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) ORDER BY COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at)) DESC, mi.id DESC {card_limit}",

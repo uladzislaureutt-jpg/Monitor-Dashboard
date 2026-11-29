@@ -27,7 +27,14 @@ export function nextZoom(current: number, action: "in" | "out" | "reset") {
 export function installAppZoom() {
   let current = 100;
   try { current = normalizeZoom(localStorage.getItem(ZOOM_STORAGE_KEY)); } catch { /* no storage */ }
-  document.documentElement.style.zoom = `${current}%`;
+  const applyZoom = () => {
+    document.documentElement.style.zoom = `${current}%`;
+    // CSS zoom scales vh-derived boxes too. Express the physical viewport in
+    // unscaled layout units so sticky navigation reaches the window bottom.
+    document.documentElement.style.setProperty("--monitor-viewport-height", `${window.innerHeight / (current / 100)}px`);
+  };
+  applyZoom();
+  window.addEventListener("resize", applyZoom);
 
   const onKeyDown = (event: KeyboardEvent) => {
     const action = zoomKeyAction(event);
@@ -37,9 +44,9 @@ export function installAppZoom() {
     const next = nextZoom(current, action);
     if (next === current) return;
     current = next;
-    document.documentElement.style.zoom = `${next}%`;
+    applyZoom();
     try { localStorage.setItem(ZOOM_STORAGE_KEY, String(next)); } catch { /* temporary preference */ }
   };
   window.addEventListener("keydown", onKeyDown, { capture: true });
-  return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  return () => { window.removeEventListener("keydown", onKeyDown, { capture: true }); window.removeEventListener("resize", applyZoom); };
 }
