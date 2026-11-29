@@ -28,3 +28,5 @@ A ZIP can also be imported manually from Data. Full production runs upload impor
 - Browser interaction checks: 1/3/7 day trends, source expansion and pagination, a 15-newsroom catalog, absent/present photos, archive navigation and responsive layout.
 
 UI regression: start `npx vite --config tests/world-ui/vite.config.ts --host 127.0.0.1`, then run `node tests/world-ui/check.cjs` with Playwright installed. Fixtures are explicitly synthetic and only used in the isolated test entrypoint.
+
+Production package numbers use a shared durable sequence across all workflow callers. The server ignores trial bundles created before the full archive contract was introduced on 2026-11-29T09:16:00Z.

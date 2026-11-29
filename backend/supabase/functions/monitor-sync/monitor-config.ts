@@ -1,4 +1,4 @@
-export const monitors: Record<string, { repo: string; prefix: string; secret: string }> = {
+export const monitors: Record<string, { repo: string; prefix: string; secret: string; firstCompleteArchiveAt?: string }> = {
   social_economic: {
     repo: "uladzislaureutt-jpg/SE-monitor",
     prefix: "dashboard-bundle-social-",
@@ -13,6 +13,7 @@ export const monitors: Record<string, { repo: string; prefix: string; secret: st
     repo: "vogan446-commits/World-Trends-Monitor",
     prefix: "dashboard-bundle-world-trends-",
     secret: "GITHUB_WORLD_TRENDS_TOKEN",
+    firstCompleteArchiveAt: "2026-11-29T09:16:00Z",
   },
   tiktok: {
     repo: "vlreuth-ctrl/TikTok-Monitor",

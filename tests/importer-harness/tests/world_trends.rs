@@ -50,3 +50,12 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let mut v=package(&path,2,0,11);v["source_metrics"][0]["source"]=json!("Renamed Editor");v["publications"][0]["source"]["name"]=json!("Renamed Editor");
  let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.len(),11);assert_eq!(view.sources.iter().find(|s|s.name=="Renamed Editor").unwrap().all_time,1);fs::remove_dir_all(dir).unwrap();
 }
+#[test]fn imports_the_actual_collector_production_contract(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let zip=dir.join("actual.zip");fs::write(&zip,include_bytes!("../../fixtures/world-trends-production-20261129.zip")).unwrap();
+ let result=importer::import_bundle(&path,&zip).unwrap();assert_eq!(result.publications,504);assert_eq!(result.sources_in_coverage,11);
+ let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT COUNT(*) FROM world_trend_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),9);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE preview_image_url IS NOT NULL",[],|r|r.get::<_,i64>(0)).unwrap(),119);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE published_at IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),6);
+ assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"already_imported");drop(conn);fs::remove_dir_all(dir).unwrap();
+}

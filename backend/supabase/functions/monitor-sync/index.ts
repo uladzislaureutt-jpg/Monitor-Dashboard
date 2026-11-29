@@ -189,6 +189,7 @@ Deno.serve(async (req: Request) => {
           const pageArtifacts = Array.isArray(body?.artifacts) ? body.artifacts : [];
           for (const artifact of pageArtifacts) {
             if (artifact?.expired) continue;
+            if (cfg.firstCompleteArchiveAt && !(Date.parse(String(artifact?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt))) continue;
             const run = parseRun(String(artifact?.name ?? ""), cfg.prefix);
             if (run == null) continue;
             const id = Number(artifact?.id ?? 0);
@@ -273,7 +274,7 @@ Deno.serve(async (req: Request) => {
     }
     const meta = await metaResponse.json();
     const run = parseRun(String(meta?.name ?? ""), cfg.prefix);
-    if (run == null || meta?.expired) return json({ error: "ARTIFACT_NOT_ALLOWED" }, 403);
+    if (run == null || meta?.expired || (cfg.firstCompleteArchiveAt && !(Date.parse(String(meta?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt)))) return json({ error: "ARTIFACT_NOT_ALLOWED" }, 403);
 
     const zipResponse = await fetch(
       `https://api.github.com/repos/${cfg.repo}/actions/artifacts/${artifactId}/zip`,

@@ -500,7 +500,7 @@ export default function App() {
     </span>}
   </button>;
 
-  return <div className="app-shell">
+  return <div className={`app-shell${access.canOpenModule("world_trends") ? " with-world-trends" : ""}`}>
     <header className="topbar">
       <button className="brand" onClick={() => navigate("dashboard")}><span className="brand-mark">M</span><span><b>{t("brand.title")}</b><small>{t("brand.subtitle", { version: appVersion })}</small></span></button>
       {!networksOpen && !eventOpen && <div className="global-search-wrap"><span className="search-icon">⌕</span><input ref={searchRef} value={globalQuery} onFocus={() => setSearchOpen(true)} onChange={(event) => { setGlobalQuery(event.target.value); setSearchOpen(true); }} placeholder={t("search.placeholder")} aria-label={t("search.aria")} /><kbd>Ctrl K</kbd></div>}

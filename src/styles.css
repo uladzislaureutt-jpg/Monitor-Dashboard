@@ -1677,3 +1677,14 @@ body { background: linear-gradient(180deg, #f7f1e7 0%, #eee5d7 100%); }
   .world-story-card { padding: 13px; }
   .world-story-card .story-related button { grid-template-columns: 1fr; gap: 3px; }
 }
+
+.with-world-trends .topbar { grid-template-columns: 220px minmax(180px,1fr) auto; gap: 14px; }
+@media (max-width: 1220px) {
+  .with-world-trends .topbar { grid-template-columns: 180px minmax(140px,1fr) auto; gap: 12px; padding-left: 12px; padding-right: 12px; }
+  .with-world-trends .module-switch button { padding: 7px; font-size: 10px; }
+}
+@media (max-width: 1050px) {
+  .with-world-trends .topbar { grid-template-columns: 160px minmax(120px,1fr) auto; }
+  .with-world-trends .module-switch button { padding: 7px 6px; }
+  .with-world-trends .global-search-wrap kbd { display:none; }
+}
