@@ -239,11 +239,16 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  second["run_metrics"]["invalidated_trend_snapshots"]=json!([{"run_number":1,"trend_id":"wt:invalid"}]);
  let conn=db::open_database(&path).unwrap();
  conn.execute("UPDATE world_trend_snapshots SET trend_id='wt:invalid'",[]).unwrap();
+ conn.execute("INSERT INTO world_trend_history(trend_id,snapshot_at,title,summary,source_count,score,document_ids_json) SELECT t.trend_id,r.started_at,t.title,t.summary,t.source_count,t.score,t.document_ids_json FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id",[]).unwrap();
  drop(conn);
  second["publications"][0]["provenance"]=json!({"url_aliases":["https://s0.example.org/duplicate"],"superseded_document_ids":["wt-doc:duplicate"]});
  let zip=zip_bundle(&dir,&second);importer::import_bundle(&path,&zip).unwrap();
  let view=db::world_trends_overview(&path,1).unwrap();
  assert_eq!(view.trends.len(),1);assert_eq!(view.trends[0].id,"wt:corrected");
+ let conn=db::open_database(&path).unwrap();
+ conn.execute("INSERT INTO world_trend_history(trend_id,snapshot_at,title,summary,source_count,score,document_ids_json) SELECT 'wt:invalid',(SELECT started_at FROM runs WHERE run_number=1),title,summary,source_count,score,document_ids_json FROM world_trend_snapshots LIMIT 1",[]).unwrap();drop(conn);
+ assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"replaced");
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends.len(),1);
  assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),3);
  assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,3);
  fs::remove_dir_all(dir).unwrap();

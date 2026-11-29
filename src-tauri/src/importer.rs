@@ -379,7 +379,16 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
     if let Some((run_id, old_hash)) = existing_run(&tx, monitor_id, &external_run_key)? {
         let mut needs_text_repair=false;
         let mut needs_translation_repair=false;
+        let mut needs_history_repair=false;
         if parsed.manifest.monitor.key=="world_trends" {
+            if let Some(invalid)=parsed.run_metrics.get("invalidated_trend_snapshots").and_then(Value::as_array){
+                for row in invalid.iter().take(100){
+                    if let (Some(number),Some(trend))=(row.get("run_number").and_then(Value::as_i64),row.get("trend_id").and_then(Value::as_str)){
+                        let stale:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM world_trend_history WHERE trend_id=?1 AND snapshot_at IN (SELECT started_at FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4))",params![trend,monitor_id,number,run_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+                        if stale{needs_history_repair=true;break;}
+                    }
+                }
+            }
             if let Some(translations)=parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object){
                 for original in translations.keys().take(15000){
                     let wanted=parsed.run_metrics.get("headline_translation_revisions").and_then(|v|v.get(original)).and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).unwrap_or(1);
@@ -392,7 +401,7 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
                 if stored.as_deref()!=text.text_sha256.as_deref(){needs_text_repair=true;break;}
             }
         }
-        if old_hash == parsed.bundle_sha256 && !needs_text_repair && !needs_translation_repair {
+        if old_hash == parsed.bundle_sha256 && !needs_text_repair && !needs_translation_repair && !needs_history_repair {
             write_import_log(
                 &tx,
                 Some(run_id),
@@ -434,6 +443,7 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
                     if let (Some(number),Some(trend))=(row.get("run_number").and_then(Value::as_i64),row.get("trend_id").and_then(Value::as_str)) {
                         if trend.starts_with("wt:") {
                             tx.execute("DELETE FROM world_trend_snapshots WHERE trend_id=?1 AND run_id IN (SELECT id FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4)",params![trend,monitor_id,number,run_id]).map_err(|e|e.to_string())?;
+                            tx.execute("DELETE FROM world_trend_history WHERE trend_id=?1 AND snapshot_at IN (SELECT started_at FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4)",params![trend,monitor_id,number,run_id]).map_err(|e|e.to_string())?;
                         }
                     }
                 }
