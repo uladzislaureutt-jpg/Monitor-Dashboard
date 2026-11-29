@@ -56,6 +56,7 @@ struct ParsedBundle {
     run_metrics: Value,
     full_texts: Vec<FullTextRecord>,
     entities: Vec<EntityRecord>,
+    trends: Vec<Value>,
 }
 
 pub fn import_bundle(db_path: &Path, input_path: &Path) -> Result<ImportResult, String> {
@@ -90,7 +91,7 @@ pub fn import_collector_bundle(db_path:&Path,value:Value)->Result<ImportResult,S
     if publication_values.iter().any(|record| record.pointer("/provenance/superseded_document_ids").is_some()) {
         fingerprint.update(b"publisher-alias-reconciliation-v2");
     }
-    let parsed=ParsedBundle{input_kind:"collector-json".into(),bundle_sha256:hex::encode(fingerprint.finalize()),manifest_value,manifest,publication_values,publications,source_metrics,run_metrics,full_texts,entities:Vec::new()};
+    let parsed=ParsedBundle{input_kind:"collector-json".into(),bundle_sha256:hex::encode(fingerprint.finalize()),manifest_value,manifest,publication_values,publications,source_metrics,run_metrics,full_texts,entities:Vec::new(),trends:Vec::new()};
     validate_and_ingest(db_path,Path::new("L-News-Assistant"),parsed)
 }
 
@@ -241,6 +242,13 @@ fn parse_bundle(input_bytes: Vec<u8>) -> Result<ParsedBundle, String> {
         None => Vec::new(),
     };
 
+    let trends = match manifest.files.trends.as_deref() {
+        Some(name) if manifest.monitor.key == "world_trends" => {
+            let bytes = read_zip_entry(&mut archive, name)?;
+            serde_json::from_slice::<Vec<Value>>(&bytes).map_err(|e| format!("Некорректный trends.json: {e}"))?
+        }
+        _ => Vec::new(),
+    };
     Ok(ParsedBundle {
         input_kind,
         bundle_sha256,
@@ -252,6 +260,7 @@ fn parse_bundle(input_bytes: Vec<u8>) -> Result<ParsedBundle, String> {
         run_metrics,
         full_texts,
         entities,
+        trends,
     })
 }
 
@@ -379,6 +388,9 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
         &source_ids,
         &parsed.publications,
     )?;
+    if parsed.manifest.monitor.key == "world_trends" {
+        ingest_world_trends(&tx, run_id, &parsed, &document_ids)?;
+    }
     if parsed.manifest.files.full_texts.is_some() {
         ingest_full_texts(&tx, &parsed.full_texts, &document_ids)?;
     }
@@ -478,6 +490,54 @@ fn upsert_run(
     .map_err(|e| format!("Не удалось найти run после записи: {e}"))
 }
 
+fn ingest_world_trends(
+    tx: &Transaction<'_>, run_id: i64, parsed: &ParsedBundle,
+    document_ids: &HashMap<String, i64>,
+) -> Result<(), String> {
+    use std::collections::HashSet;
+    if parsed.trends.len() > 12 { return Err("В пакете больше 12 трендов".into()); }
+    let catalog: HashSet<&str> = parsed.source_metrics.iter()
+        .filter_map(|s| str_field(s, "source_id")).collect();
+    let mut trend_ids = HashSet::new();
+    let mut used_documents = HashSet::new();
+    tx.execute("DELETE FROM world_trend_snapshots WHERE run_id=?1", params![run_id]).map_err(|e|e.to_string())?;
+    for trend in &parsed.trends {
+        let id = str_field(trend, "id").filter(|s| !s.is_empty() && s.len() <= 200).ok_or("У тренда нет идентификатора")?;
+        if !trend_ids.insert(id) { return Err("Повтор идентификатора тренда".into()); }
+        let title = str_field(trend, "title").filter(|s|!s.trim().is_empty() && s.len() <= 4000).ok_or("У тренда нет заголовка")?;
+        let summary = str_field(trend, "summary").filter(|s|s.len() <= 12000).ok_or("У тренда нет сводки")?;
+        let count = int_field(trend, "source_count").filter(|n|*n >= 3 && *n <= 30).ok_or("Тренд не подтверждён тремя редакциями")?;
+        let members = trend.get("articles").and_then(Value::as_array).filter(|a|(3..=6).contains(&a.len())).ok_or("Неверный состав тренда")?;
+        let mut ids = Vec::new();
+        let mut publishers = HashSet::new();
+        for article in members {
+            let article_id = str_field(article, "id").ok_or("У участника тренда нет идентификатора")?;
+            let source_id = str_field(article, "source_id").ok_or("У участника тренда нет редакции")?;
+            if !catalog.contains(source_id) || !publishers.insert(source_id) { return Err("Неизвестная или повторная редакция в тренде".into()); }
+            let uid = format!("wt-doc:{article_id}");
+            let publication = parsed.publications.iter().find(|p|p.document_id == uid).ok_or("Тренд ссылается на отсутствующую публикацию")?;
+            let catalog_name = parsed.source_metrics.iter().find(|s|str_field(s,"source_id")==Some(source_id)).and_then(|s|str_field(s,"source"));
+            if catalog_name != Some(publication.source.name.as_str()) || str_field(article,"url") != Some(publication.publication.url.as_str()) {
+                return Err("Редакция или URL тренда не совпадают с публикацией".into());
+            }
+            let db_id = *document_ids.get(&uid).ok_or("Публикация тренда не импортирована")?;
+            if !used_documents.insert(db_id) { return Err("Публикация включена в несколько трендов".into()); }
+            ids.push(db_id);
+        }
+        let coverage: HashSet<&str> = trend.get("coverage").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|row|str_field(row,"source_id")).collect();
+        if count < publishers.len() as i64 || (!coverage.is_empty() &&
+            (coverage.len() as i64 != count || !coverage.is_superset(&publishers) || !coverage.is_subset(&catalog))) {
+            return Err("Неверный счётчик редакций тренда".into());
+        }
+        if coverage.is_empty() && count != publishers.len() as i64 { return Err("Нет подтверждения охвата тренда".into()); }
+        tx.execute("INSERT INTO world_trend_snapshots(run_id,trend_id,title,summary,source_count,score,document_ids_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![run_id,id,title,summary,count,trend.get("score").and_then(Value::as_f64).unwrap_or(0.0),serde_json::to_string(&ids).map_err(|e|e.to_string())?])
+            .map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
 fn ingest_sources(
     tx: &Transaction<'_>,
     run_id: i64,
@@ -489,7 +549,7 @@ fn ingest_sources(
         let name = str_field(metric, "source").ok_or("source_metrics: отсутствует source")?;
         let domain = str_field(metric, "domain");
         let generated_uid = source_uid(name, domain);
-        let uid = if monitor_key=="lukashenko" {
+        let uid = if monitor_key=="lukashenko" || monitor_key=="world_trends" {
             let normalized_domain=domain.unwrap_or("").trim().to_lowercase().trim_start_matches("www.").to_string();
             if normalized_domain.is_empty(){generated_uid}else{
                 tx.query_row("SELECT source_uid FROM sources WHERE LOWER(CASE WHEN domain LIKE 'www.%' THEN substr(domain,5) ELSE domain END)=?1 ORDER BY id LIMIT 1",params![normalized_domain],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())?.unwrap_or(generated_uid)
@@ -1078,7 +1138,7 @@ mod identity_integration_tests {
   if v.pointer("/manifest/run/collector").is_some(){import_collector_bundle(db,v).unwrap();return;}
   // Exercise the exact common validation/import path used after ZIP parsing.
   let manifest_value=v["manifest"].clone();let manifest=serde_json::from_value(manifest_value.clone()).unwrap();
-  let parsed=ParsedBundle{input_kind:"test-github".into(),bundle_sha256:hex::encode(Sha256::digest(serde_json::to_vec(&v).unwrap())),manifest_value,manifest,publication_values:v["publications"].as_array().unwrap().clone(),publications:serde_json::from_value(v["publications"].clone()).unwrap(),source_metrics:v["source_metrics"].as_array().unwrap().clone(),run_metrics:v["run_metrics"].clone(),full_texts:serde_json::from_value(v["full_texts"].clone()).unwrap(),entities:vec![]};
+  let parsed=ParsedBundle{input_kind:"test-github".into(),bundle_sha256:hex::encode(Sha256::digest(serde_json::to_vec(&v).unwrap())),manifest_value,manifest,publication_values:v["publications"].as_array().unwrap().clone(),publications:serde_json::from_value(v["publications"].clone()).unwrap(),source_metrics:v["source_metrics"].as_array().unwrap().clone(),run_metrics:v["run_metrics"].clone(),full_texts:serde_json::from_value(v["full_texts"].clone()).unwrap(),entities:vec![],trends:vec![]};
   validate_and_ingest(db,Path::new("test"),parsed).unwrap();
  }
  fn check_order(api_first:bool){
@@ -1134,7 +1194,7 @@ mod identity_integration_tests {
   let dir=test_directory("monitor-cnn-upgrade");let path=dir.join("test.sqlite");crate::db::initialize_database(&path).unwrap();
   let route="/2026/11/27/world/putin-lukashenko-ukraine-russia-mongolia-intl";
   let mut nd=bundle(true,"old-client-cnn",&format!("https://cnn.com{route}"),"Full body. ","FULL_TEXT");nd["manifest"]["run"]["assistant_id"]=json!(3);import(&path,nd);
-  let conn=crate::db::open_database(&path).unwrap();conn.execute("DELETE FROM document_url_aliases WHERE url_key LIKE 'edition:cnn.com:%'",[]).unwrap();conn.execute("DELETE FROM schema_migrations WHERE version=11",[]).unwrap();drop(conn);
+  let conn=crate::db::open_database(&path).unwrap();conn.execute("DELETE FROM document_url_aliases WHERE url_key LIKE 'edition:cnn.com:%'",[]).unwrap();conn.execute("DELETE FROM schema_migrations WHERE version>=11",[]).unwrap();drop(conn);
   crate::db::initialize_database(&path).unwrap();import(&path,bundle(false,"later-github-cnn",&format!("https://lite.cnn.com{route}"),"Lead","SNIPPET"));
   let conn=crate::db::open_database(&path).unwrap();assert_eq!(conn.query_row("select count(*) from documents",[],|r|r.get::<_,i64>(0)).unwrap(),1);
   drop(conn);let _=std::fs::remove_dir_all(dir);

@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { monitors } from "./monitor-config.ts";
 import { filterLMonitorBundle } from "./l-monitor-bundle.ts";
 import {
   FALLBACK_BUCKET, FALLBACK_MAX_BYTES, FALLBACK_ID_BASE, fallbackArtifactId,
@@ -17,23 +18,7 @@ const headers = {
 // 0.9.0 is the first versioned Windows build that imports the Assistant feed.
 const firstAssistantVersion = "0.9.0";
 
-const monitors: Record<string, { repo: string; prefix: string; secret: string }> = {
-  social_economic: {
-    repo: "uladzislaureutt-jpg/SE-monitor",
-    prefix: "dashboard-bundle-social-",
-    secret: "GITHUB_SE_MONITOR_TOKEN",
-  },
-  lukashenko: {
-    repo: "vladreuth-cmd/M-Trouble",
-    prefix: "dashboard-bundle-l-monitor-",
-    secret: "GITHUB_L_MONITOR_TOKEN",
-  },
-  tiktok: {
-    repo: "vlreuth-ctrl/TikTok-Monitor",
-    prefix: "dashboard-bundle-tiktok-",
-    secret: "GITHUB_TIKTOK_MONITOR_TOKEN",
-  },
-};
+
 
 function versionAtLeast(current: string, minimum: string) {
   const parse = (value: string) => value.split(".").map((part) => Number(part.replace(/\D.*$/, "")) || 0);
@@ -204,6 +189,7 @@ Deno.serve(async (req: Request) => {
           const pageArtifacts = Array.isArray(body?.artifacts) ? body.artifacts : [];
           for (const artifact of pageArtifacts) {
             if (artifact?.expired) continue;
+            if (cfg.firstCompleteArchiveAt && !(Date.parse(String(artifact?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt))) continue;
             const run = parseRun(String(artifact?.name ?? ""), cfg.prefix);
             if (run == null) continue;
             const id = Number(artifact?.id ?? 0);
@@ -288,7 +274,7 @@ Deno.serve(async (req: Request) => {
     }
     const meta = await metaResponse.json();
     const run = parseRun(String(meta?.name ?? ""), cfg.prefix);
-    if (run == null || meta?.expired) return json({ error: "ARTIFACT_NOT_ALLOWED" }, 403);
+    if (run == null || meta?.expired || (cfg.firstCompleteArchiveAt && !(Date.parse(String(meta?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt)))) return json({ error: "ARTIFACT_NOT_ALLOWED" }, 403);
 
     const zipResponse = await fetch(
       `https://api.github.com/repos/${cfg.repo}/actions/artifacts/${artifactId}/zip`,

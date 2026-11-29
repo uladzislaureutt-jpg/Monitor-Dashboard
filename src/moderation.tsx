@@ -13,7 +13,6 @@ import {
   unflagPublication,
 } from "./workroom";
 
-const MONITOR_KEY = "social_economic";
 const CACHE_KEY = "monitor-publication-moderation-cache-v1";
 const EMPTY: PublicationModerationSnapshot = { flags: [], exclusions: [] };
 
@@ -32,17 +31,17 @@ type ModerationContextValue = {
 
 const ModerationContext = createContext<ModerationContextValue | null>(null);
 
-function loadCached(): PublicationModerationSnapshot {
+function loadCached(monitorKey = desktopApi.activeMonitorKey()): PublicationModerationSnapshot {
   try {
-    const parsed = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null") as PublicationModerationSnapshot | null;
+    const parsed = JSON.parse(localStorage.getItem(`${CACHE_KEY}:${monitorKey}`) ?? (monitorKey === "social_economic" ? localStorage.getItem(CACHE_KEY) : null) ?? "null") as PublicationModerationSnapshot | null;
     return parsed && Array.isArray(parsed.flags) && Array.isArray(parsed.exclusions) ? parsed : EMPTY;
   } catch {
     return EMPTY;
   }
 }
 
-function saveCached(snapshot: PublicationModerationSnapshot) {
-  localStorage.setItem(CACHE_KEY, JSON.stringify(snapshot));
+function saveCached(snapshot: PublicationModerationSnapshot, monitorKey: string) {
+  localStorage.setItem(`${CACHE_KEY}:${monitorKey}`, JSON.stringify(snapshot));
 }
 
 function sameSnapshot(a: PublicationModerationSnapshot, b: PublicationModerationSnapshot) {
@@ -54,6 +53,12 @@ function openWorkroom() {
 }
 
 export function ModerationProvider({ children }: { children: ReactNode }) {
+  const [monitorKey, setMonitorKey] = useState(desktopApi.activeMonitorKey);
+  useEffect(() => {
+    const changed = () => { setMonitorKey(desktopApi.activeMonitorKey()); setSnapshot(loadCached()); setReady(false); };
+    window.addEventListener("monitor:changed", changed);
+    return () => window.removeEventListener("monitor:changed", changed);
+  }, []);
   const [snapshot, setSnapshot] = useState<PublicationModerationSnapshot>(loadCached);
   const [profile, setProfile] = useState<WorkroomProfile | null>(null);
   const [ready, setReady] = useState(false);
@@ -73,18 +78,20 @@ export function ModerationProvider({ children }: { children: ReactNode }) {
       const identity = await getWorkroomProfile(config, session);
       setProfile(identity.profile);
       saveWorkroomSession(identity.session);
-      const result = await listPublicationModeration(config, identity.session, MONITOR_KEY);
+      const result = await listPublicationModeration(config, identity.session, monitorKey);
       saveWorkroomSession(result.session);
-      await desktopApi.replaceModerationSnapshot(result.snapshot);
+      if (desktopApi.activeMonitorKey() !== monitorKey) return;
+      await desktopApi.replaceModerationSnapshotFor(monitorKey, result.snapshot);
+      if (desktopApi.activeMonitorKey() !== monitorKey) return;
       const changed = !sameSnapshot(snapshotRef.current, result.snapshot);
       setSnapshot(result.snapshot);
-      saveCached(result.snapshot);
+      saveCached(result.snapshot, monitorKey);
       setReady(true);
       if (changed || announce) window.dispatchEvent(new Event("monitor:moderation-changed"));
     } catch {
       setReady(false);
     }
-  }, []);
+  }, [monitorKey]);
 
   useEffect(() => {
     refresh(false);
@@ -129,19 +136,19 @@ export function ModerationProvider({ children }: { children: ReactNode }) {
   const toggleFlag = useCallback(async (item: PublicationSummary) => {
     const own = isOwnFlag(item.documentUid);
     await action(item.documentUid, (config, session) => own
-      ? unflagPublication(config, session, item.documentUid, MONITOR_KEY)
-      : flagPublication(config, session, item.documentUid, MONITOR_KEY));
-  }, [action, isOwnFlag]);
+      ? unflagPublication(config, session, item.documentUid, monitorKey)
+      : flagPublication(config, session, item.documentUid, monitorKey));
+  }, [action, isOwnFlag, monitorKey]);
 
   const clearFlags = useCallback(async (item: PublicationSummary) => {
     if (!profile?.isAdmin) return;
-    await action(item.documentUid, (config, session) => clearPublicationFlags(config, session, item.documentUid, MONITOR_KEY));
-  }, [action, profile?.isAdmin]);
+    await action(item.documentUid, (config, session) => clearPublicationFlags(config, session, item.documentUid, monitorKey));
+  }, [action, profile?.isAdmin, monitorKey]);
 
   const exclude = useCallback(async (item: PublicationSummary) => {
     if (!profile?.isAdmin) return;
-    await action(item.documentUid, (config, session) => excludePublication(config, session, item.documentUid, MONITOR_KEY));
-  }, [action, profile?.isAdmin]);
+    await action(item.documentUid, (config, session) => excludePublication(config, session, item.documentUid, monitorKey));
+  }, [action, profile?.isAdmin, monitorKey]);
 
   const value = useMemo<ModerationContextValue>(() => ({
     snapshot,

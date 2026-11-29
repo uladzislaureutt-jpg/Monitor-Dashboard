@@ -709,7 +709,7 @@ pub fn export_docx(path: &Path, date: &str, items: &[ReportExportItem], monitor_
 
     let mut body = String::new();
     if !is_l_monitor {
-        body.push_str(&paragraph(&run("Обзор критических материалов в СМИ", true, false, 32, None, false), "center", None));
+        body.push_str(&paragraph(&run(if monitor_key == "world_trends" { "World News Trends" } else { "Обзор критических материалов в СМИ" }, true, false, 32, None, false), "center", None));
         body.push_str(&paragraph(&run(date.trim(), true, false, 32, None, false), "center", None));
         body.push_str(&paragraph("", "both", None));
     }

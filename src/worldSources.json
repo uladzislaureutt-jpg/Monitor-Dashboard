@@ -1,0 +1,46 @@
+[
+  {
+    "name": "Reuters",
+    "domain": "reuters.com"
+  },
+  {
+    "name": "Associated Press",
+    "domain": "apnews.com"
+  },
+  {
+    "name": "Barron's",
+    "domain": "barrons.com"
+  },
+  {
+    "name": "BBC News",
+    "domain": "bbc.com"
+  },
+  {
+    "name": "Bloomberg",
+    "domain": "bloomberg.com"
+  },
+  {
+    "name": "ANSA",
+    "domain": "ansa.it"
+  },
+  {
+    "name": "EFE",
+    "domain": "efe.com"
+  },
+  {
+    "name": "Kyodo News",
+    "domain": "english.kyodonews.net"
+  },
+  {
+    "name": "Al Jazeera",
+    "domain": "aljazeera.com"
+  },
+  {
+    "name": "Euronews",
+    "domain": "euronews.com"
+  },
+  {
+    "name": "The Wall Street Journal",
+    "domain": "wsj.com"
+  }
+]
