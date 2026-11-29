@@ -150,6 +150,10 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
     }
     if current < 15 {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let observed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('world_publication_ledger') WHERE name='first_observed_at')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !observed {tx.execute_batch("ALTER TABLE world_publication_ledger ADD COLUMN first_observed_at TEXT;").map_err(|e|e.to_string())?;}
+        let revised:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('world_headline_translations') WHERE name='revision')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !revised {tx.execute_batch("ALTER TABLE world_headline_translations ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;").map_err(|e|e.to_string())?;}
         tx.execute_batch(include_str!("../migrations/0015_world_dates_and_translations.sql")).map_err(|e| e.to_string())?;
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (15)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
