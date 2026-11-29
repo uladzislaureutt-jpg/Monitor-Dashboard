@@ -45,20 +45,25 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  drop(conn);fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]fn retention_preserves_original_text_of_used_articles_and_statistics(){
+#[test]fn selected_archive_keeps_old_articles_texts_and_history_without_operator_pins(){
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let old=package(&path,1,20,11);let zip=zip_bundle(&dir,&old);importer::import_bundle(&path,&zip).unwrap();
  db::set_app_setting(&path,"report.workspace.world_trends.v1",r#"{"items":[{"documentUid":"wt-doc:a20-0"}]}"#).unwrap();
  let conn=db::open_database(&path).unwrap();conn.execute("UPDATE documents SET full_text='Original preserved text',full_text_quality='FULL_TEXT' WHERE document_uid='wt-doc:a20-0'",[]).unwrap();
+ conn.execute("UPDATE documents SET full_text='Unpinned full original',full_text_quality='FULL_TEXT' WHERE document_uid='wt-doc:a20-2'",[]).unwrap();
+ conn.execute("INSERT INTO world_trend_history(trend_id,snapshot_at,title,summary,source_count,score,document_ids_json) SELECT trend_id,r.started_at,title,summary,source_count,score,document_ids_json FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id",[]).unwrap();
  conn.execute("INSERT INTO monitors(monitor_key,display_name) VALUES('other','Other')",[]).unwrap();
  conn.execute("INSERT INTO monitor_items(monitor_item_uid,monitor_id,document_id,raw_json) SELECT 'other-copy',(SELECT id FROM monitors WHERE monitor_key='other'),id,'{}' FROM documents WHERE document_uid='wt-doc:a20-1'",[]).unwrap();drop(conn);
- let mut next=package(&path,2,0,11);next["run_metrics"]["publication_policy"]=json!("published_trend_members");let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ let mut next=package(&path,2,0,11);next["run_metrics"]["publication_policy"]=json!("published_trend_members");next["run_metrics"]["selected_retention_days"]=json!(14);let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
  let conn=db::open_database(&path).unwrap();
- assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:a20-2'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:a20-2'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+ assert_eq!(db::editorial_source(&path,"world_trends","wt-doc:a20-2").unwrap().unwrap().full_text.unwrap(),"Unpinned full original");
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM world_trend_snapshots WHERE trend_id='event-20'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM world_trend_history WHERE trend_id='event-20'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
  assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:a20-1'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
  assert_eq!(db::editorial_source(&path,"world_trends","wt-doc:a20-0").unwrap().unwrap().full_text.unwrap(),"Original preserved text");
  assert_eq!(db::world_trends_overview(&path,1).unwrap().sources.iter().map(|s|s.all_time).sum::<i64>(),6);
- assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);
+ assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,6);
  assert_eq!(conn.query_row("SELECT COUNT(*) FROM monitor_items mi JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='other'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
  drop(conn);fs::remove_dir_all(dir).unwrap();
 }

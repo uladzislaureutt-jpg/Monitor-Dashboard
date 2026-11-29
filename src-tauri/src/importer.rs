@@ -612,7 +612,9 @@ fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&
     }
     let enabled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM app_settings WHERE key='world_trends.archive_policy.v1')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if !enabled{return Ok(());}
-    // Permanent protection for drafts, past operator selections and manual text.
+    // Published documents and their original texts/history have no expiry.
+    // The collector's 14-day window is only a delivery buffer on GitHub.
+    // Also protect drafts, past operator selections and manual text.
     tx.execute_batch(r#"
         INSERT OR IGNORE INTO world_document_pins(document_uid)
         SELECT json_extract(j.value,'$.documentUid') FROM app_settings a,
@@ -623,14 +625,12 @@ fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&
         UNION SELECT document_uid FROM moderation_exclusions WHERE monitor_key='world_trends'
         UNION SELECT d.document_uid FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
           WHERE m.monitor_key='world_trends' AND (LOWER(COALESCE(d.full_text_transport,'')) LIKE '%manual%' OR LOWER(COALESCE(d.full_text_extraction_strategy,'')) LIKE '%manual%');
-        DELETE FROM world_trend_history WHERE datetime(snapshot_at)<datetime('now','-14 days');
-        DELETE FROM world_trend_snapshots WHERE run_id IN (SELECT r.id FROM runs r JOIN monitors m ON m.id=r.monitor_id WHERE m.monitor_key='world_trends' AND datetime(r.started_at)<datetime('now','-14 days'));
         CREATE TEMP TABLE IF NOT EXISTS world_cleanup_documents(id INTEGER PRIMARY KEY);
         DELETE FROM world_cleanup_documents;
         INSERT INTO world_cleanup_documents(id)
         SELECT d.id FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
         LEFT JOIN world_published_documents p ON p.document_id=d.id
-        WHERE m.monitor_key='world_trends' AND (p.document_id IS NULL OR datetime(p.last_selected_at)<datetime('now','-14 days'))
+        WHERE m.monitor_key='world_trends' AND p.document_id IS NULL
           AND NOT EXISTS(SELECT 1 FROM world_document_pins pin WHERE pin.document_uid=d.document_uid);
         DELETE FROM monitor_items WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND document_id IN (SELECT id FROM world_cleanup_documents);
         DELETE FROM documents WHERE id IN (SELECT id FROM world_cleanup_documents) AND NOT EXISTS(SELECT 1 FROM monitor_items mi WHERE mi.document_id=documents.id);
