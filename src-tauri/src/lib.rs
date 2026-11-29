@@ -131,6 +131,11 @@ fn get_dashboard_overview(
     perf::measure(&state.db_path, "dashboard", &monitor_key, || db::dashboard_overview(&state.db_path, &monitor_key, period_days))
 }
 
+#[tauri::command]
+fn get_world_trends_overview(period_days: i64, state: State<'_, AppState>) -> Result<crate::models::WorldTrendsOverview, String> {
+    perf::measure(&state.db_path, "world_trends", "world_trends", || db::world_trends_overview(&state.db_path, period_days))
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 fn list_publications(
@@ -710,6 +715,7 @@ pub fn run() {
             import_dashboard_bundle,
             read_networks_jsonl,
             get_dashboard_overview,
+            get_world_trends_overview,
             list_publications,
             list_topic_bucket_publications,
             get_archive_facets,

@@ -49,6 +49,7 @@ fn artifact_prefix(monitor_key: &str) -> Result<&'static str, String> {
     match monitor_key {
         SOCIAL_MONITOR_KEY => Ok("dashboard-bundle-social-"),
         L_MONITOR_KEY => Ok("dashboard-bundle-l-monitor-"),
+        "world_trends" => Ok("dashboard-bundle-world-trends-"),
         _ => Err(format!("Неизвестный ключ мониторинга: {monitor_key}")),
     }
 }

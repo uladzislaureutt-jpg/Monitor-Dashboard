@@ -20,6 +20,7 @@ const MIGRATION_0007: &str = include_str!("../migrations/0007_publication_identi
 const MIGRATION_0008: &str = include_str!("../migrations/0008_l_monitor_run_identity.sql");
 
 const MIGRATION_0009: &str = include_str!("../migrations/0009_l_monitor_two_assistants.sql");
+const MIGRATION_0012: &str = include_str!("../migrations/0012_world_trends.sql");
 
 pub fn open_database(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("Не удалось открыть SQLite: {e}"))?;
@@ -127,6 +128,12 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         crate::identity::reconcile_l_monitor_identity(&tx)?;
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (11)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if current < 12 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(MIGRATION_0012).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (12)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -996,6 +1003,63 @@ pub fn archive_facets(path: &Path, monitor_key: &str) -> Result<ArchiveFacets, S
         "SELECT DISTINCT s.canonical_name FROM sources s WHERE EXISTS (SELECT 1 FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE d.source_id=s.id AND m.monitor_key=?1 AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)) ORDER BY s.canonical_name",
         monitor_key)?;
     Ok(ArchiveFacets { categories, regions, sources })
+}
+
+pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::models::WorldTrendsOverview, String> {
+    use crate::models::{WorldSourceStats, WorldTrendSummary, WorldTrendsOverview};
+    if ![1, 3, 7].contains(&period_days) { return Err("Период World Trends: 1, 3 или 7 дней".into()); }
+    let conn = open_database(path)?;
+    let generated_at: Option<String> = conn.query_row(
+        "SELECT MAX(r.started_at) FROM runs r JOIN monitors m ON m.id=r.monitor_id WHERE m.monitor_key='world_trends' AND r.dry_run=0", [], |r|r.get(0)).map_err(|e|e.to_string())?;
+    let sql = r#"
+        WITH latest_catalog AS (
+            SELECT srm.source_id FROM source_run_metrics srm WHERE srm.run_id=(
+                SELECT r.id FROM runs r JOIN monitors m ON m.id=r.monitor_id
+                WHERE m.monitor_key='world_trends' AND r.dry_run=0
+                ORDER BY datetime(COALESCE(r.started_at,r.imported_at)) DESC,r.id DESC LIMIT 1)
+        ), counts AS (
+            SELECT d.source_id,
+                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-1 day') THEN 1 ELSE 0 END) AS day,
+                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-7 days') THEN 1 ELSE 0 END) AS week,
+                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-30 days') THEN 1 ELSE 0 END) AS month,
+                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-365 days') THEN 1 ELSE 0 END) AS year,
+                COUNT(*) AS all_time
+            FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
+            WHERE m.monitor_key='world_trends'
+              AND (d.published_at IS NULL OR datetime(d.published_at)<=datetime('now','+5 minutes'))
+              AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid)
+              AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)
+            GROUP BY d.source_id
+        )
+        SELECT s.id,s.canonical_name,s.domain,COALESCE(c.day,0),COALESCE(c.week,0),COALESCE(c.month,0),COALESCE(c.year,0),COALESCE(c.all_time,0)
+        FROM sources s LEFT JOIN counts c ON c.source_id=s.id
+        WHERE s.id IN (SELECT source_id FROM latest_catalog) ORDER BY LOWER(s.canonical_name),s.id
+    "#;
+    let mut stmt=conn.prepare(sql).map_err(|e|e.to_string())?;
+    let sources=stmt.query_map([],|r|Ok(WorldSourceStats{id:r.get(0)?,name:r.get(1)?,domain:r.get(2)?,day:r.get(3)?,week:r.get(4)?,month:r.get(5)?,year:r.get(6)?,all_time:r.get(7)?}))
+        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare(r#"
+        WITH snapshots AS (
+            SELECT t.*,r.started_at,ROW_NUMBER() OVER(PARTITION BY t.trend_id ORDER BY datetime(r.started_at) DESC,r.id DESC) AS position
+            FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id JOIN monitors m ON m.id=r.monitor_id
+            WHERE m.monitor_key='world_trends' AND r.dry_run=0
+              AND datetime(r.started_at)>=datetime('now','-'||?1||' days')
+        ) SELECT trend_id,title,summary,source_count,started_at,document_ids_json
+          FROM snapshots WHERE position=1 ORDER BY datetime(started_at) DESC,score DESC,trend_id
+    "#).map_err(|e|e.to_string())?;
+    let snapshots=stmt.query_map(params![period_days],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))
+        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    let member_sql=format!("{} WHERE m.monitor_key='world_trends' AND d.id IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) ORDER BY datetime(d.published_at) DESC,mi.id DESC",publication_select());
+    let mut members=conn.prepare(&member_sql).map_err(|e|e.to_string())?;
+    let mut trends=Vec::new();
+    for (id,title,summary,source_count,last_seen_at,ids) in snapshots {
+        let publications=members.query_map(params![ids],publication_row).map_err(|e|e.to_string())?
+            .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        if publications.iter().map(|p|p.source.as_str()).collect::<HashSet<_>>().len()>=3 {
+            trends.push(WorldTrendSummary{id,title,summary,source_count,last_seen_at,publications});
+        }
+    }
+    Ok(WorldTrendsOverview{generated_at,sources,trends})
 }
 
 pub fn list_sources(path: &Path, monitor_key: &str, period_days: Option<i64>) -> Result<Vec<SourceSummary>, String> {

@@ -6,6 +6,7 @@ import type { DatabaseStats, DashboardOverview, ImportResult, PeriodDays, RunSum
 import { useI18n } from "./i18n";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { WorkroomDrawer } from "./components/WorkroomDrawer";
+import { WorldTrendsView } from "./views/WorldTrendsView";
 import { DashboardView } from "./views/DashboardView";
 import { ArchiveView } from "./views/ArchiveView";
 import { AnalyticsView } from "./views/AnalyticsView";
@@ -29,7 +30,7 @@ const FIRST_SYNC_PREFIX = "monitor.first-sync.v1";
 const DEFAULT_SYNC: SyncSettings = { repository: "", token: "", autoSync: false, intervalMinutes: 30 };
 const DEFAULT_L_SYNC: SyncSettings = { repository: "vladreuth-cmd/M-Trouble", token: "", autoSync: false, intervalMinutes: 30 };
 
-type MonitorKey = "social_economic" | "lukashenko";
+type MonitorKey = "social_economic" | "lukashenko" | "world_trends";
 type MonitorSyncSettings = Record<MonitorKey, SyncSettings>;
 type SyncUiStatus = { kind: "none" | "notConfigured" | "configured" | "notFound" | "upToDate"; run?: number };
 
@@ -56,10 +57,11 @@ function normalizeSyncSettings(parsed: unknown): SyncSettings {
 
 function normalizeMonitorSyncSettings(parsed: unknown): MonitorSyncSettings {
   const value = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
-  const hasMonitorKeys = "social_economic" in value || "lukashenko" in value;
+  const hasMonitorKeys = "social_economic" in value || "lukashenko" in value || "world_trends" in value;
   const social = normalizeSyncSettings(hasMonitorKeys ? value.social_economic : value);
   return {
     social_economic: { ...social, repository: "", token: "" },
+    world_trends: { ...DEFAULT_SYNC, ...normalizeSyncSettings(value.world_trends ?? { autoSync: true }), repository: "", token: "" },
     lukashenko: {
       ...DEFAULT_L_SYNC,
       ...normalizeSyncSettings(hasMonitorKeys ? value.lukashenko : DEFAULT_L_SYNC),
@@ -268,11 +270,11 @@ export default function App() {
       let completed: MonitorKey[] = [];
       try {
         const parsed = stored ? JSON.parse(stored) : [];
-        completed = Array.isArray(parsed) ? parsed.filter((value): value is MonitorKey => value === "social_economic" || value === "lukashenko") : [];
+        completed = Array.isArray(parsed) ? parsed.filter((value): value is MonitorKey => value === "social_economic" || value === "lukashenko" || value === "world_trends") : [];
       } catch { completed = []; }
       if (cancelled) return;
 
-      const allowed: MonitorKey[] = (["social_economic", "lukashenko"] as MonitorKey[])
+      const allowed: MonitorKey[] = (["social_economic", "lukashenko", "world_trends"] as MonitorKey[])
         .filter((key) => access.monitors.find((item) => item.monitorKey === key)?.enabled === true);
       const pending = allowed.filter((key) => !completed.includes(key));
       if (!pending.length) return;
@@ -335,6 +337,7 @@ export default function App() {
 
   // One background scheduler per signed-in session, never per tab switch.
   const canSyncSep = access.profile.isAdmin || access.monitors.some((m) => m.monitorKey === "social_economic" && m.enabled);
+  const canSyncWorld = access.canOpenModule("world_trends");
   const canSyncL = access.profile.isAdmin || access.monitors.some((m) => m.monitorKey === "lukashenko" && m.enabled);
   useEffect(() => {
     if (!access.session?.userId || !access.session.accessToken) return;
@@ -345,10 +348,10 @@ export default function App() {
       if (stopped || ticking || syncBusyRef.current) return;
       ticking = true;
       try {
-        for (const key of ["lukashenko", "social_economic"] as MonitorKey[]) {
+        for (const key of ["lukashenko", "social_economic", "world_trends"] as MonitorKey[]) {
           if (stopped || syncBusyRef.current) break;
           const settings = syncSettingsByMonitor[key];
-          if (key === "lukashenko" ? !canSyncL : !canSyncSep || !settings.autoSync) continue;
+          if (key === "lukashenko" ? !canSyncL : key === "world_trends" ? !canSyncWorld || !settings.autoSync : !canSyncSep || !settings.autoSync) continue;
           const intervalMs = Math.max(5, key === "lukashenko" && !settings.autoSync ? 30 : settings.intervalMinutes) * 60_000;
           if (Date.now() - (lastChecked[key] || 0) < intervalMs) continue;
           lastChecked[key] = Date.now();
@@ -359,7 +362,7 @@ export default function App() {
     const start = window.setTimeout(() => { void poll(); }, 2500);
     const ticker = window.setInterval(() => { void poll(); }, 60_000);
     return () => { stopped = true; window.clearTimeout(start); window.clearInterval(ticker); };
-  }, [access.session?.userId, access.session.accessToken, canSyncSep, canSyncL, syncSettingsByMonitor, performSync]);
+  }, [access.session?.userId, access.session.accessToken, canSyncSep, canSyncL, canSyncWorld, syncSettingsByMonitor, performSync]);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setSearchOpen(true); window.setTimeout(() => searchRef.current?.focus(), 0); }
@@ -410,12 +413,13 @@ export default function App() {
   function switchMonitor(next: MonitorKey) {
     setWReviewDenied(false);
     const state = access.monitors.find((item) => item.monitorKey === next);
-    if (!access.profile.isAdmin && state && !state.enabled) return;
+    if (!access.profile.isAdmin && (next === "world_trends" ? !access.canOpenModule(next) : state && !state.enabled)) return;
     if (next === monitorKey && !wReviewOpen && !eventOpen && !transcriptionOpen && !networksOpen) return;
     setWReviewOpen(false);
     setEventOpen(false);
     setTranscriptionOpen(false);
     setNetworksOpen(false);
+    if (next === "world_trends") { activePeriodRef.current = 1; setPeriod(1); }
     activeMonitorRef.current = next;
     dashboardSeq.current++;
     coreSeq.current++;
@@ -442,7 +446,7 @@ export default function App() {
   const wReviewAllowed = access.profile.isAdmin || wReviewAccess?.enabled === true;
   const eventAllowed = access.canOpenModule("event_trace");
   const networksAllowed = access.canOpenModule("tiktok");
-  const monitorBlocked = !access.profile.isAdmin && activeMonitorAccess?.enabled === false;
+  const monitorBlocked = !access.profile.isAdmin && (monitorKey === "world_trends" ? !access.canOpenModule("world_trends") : activeMonitorAccess?.enabled === false);
   useEffect(() => { if (!networksAllowed && networksOpen) setNetworksOpen(false); }, [networksAllowed, networksOpen]);
   useEffect(() => { if (!eventAllowed && eventOpen) setEventOpen(false); }, [eventAllowed, eventOpen]);
   useEffect(() => {
@@ -469,7 +473,8 @@ export default function App() {
         <p>{locale === "be" ? "Маніторынг часова недаступны для аператараў." : "Мониторинг временно недоступен для операторов."}</p>
       </section>
     ) : <>
-      {view === "dashboard" && <DashboardView key={monitorKey} monitorKey={monitorKey} data={dashboard} period={period} onPeriodChange={setPeriod} loading={dashboardLoading} onOpenArchive={() => navigate("archive")} latestRun={latestLMonitorRun} latestAssistantRuns={latestAssistantRuns} />}
+      {view === "dashboard" && monitorKey === "world_trends" && <WorldTrendsView data={dashboard} loading={dashboardLoading} onOpenArchive={() => navigate("archive")} onSync={() => void performSync(syncSettings)} syncBusy={syncBusy} />}
+      {view === "dashboard" && monitorKey !== "world_trends" && <DashboardView key={monitorKey} monitorKey={monitorKey} data={dashboard} period={period} onPeriodChange={setPeriod} loading={dashboardLoading} onOpenArchive={() => navigate("archive")} latestRun={latestLMonitorRun} latestAssistantRuns={latestAssistantRuns} />}
       {view === "archive" && <ArchiveView key={monitorKey} initialQuery={archiveSeed} monitorKey={monitorKey} />}
       {view === "report" && <ReportView key={monitorKey} />}
       {view === "analytics" && <AnalyticsView key={monitorKey} data={dashboard} period={period} onPeriodChange={setPeriod} />}
@@ -504,6 +509,7 @@ export default function App() {
         <div className="module-switch" role="group" aria-label="Выбор мониторинга">
           <button disabled={!access.profile.isAdmin && access.monitors.find((item) => item.monitorKey === "social_economic")?.enabled === false} title={!access.profile.isAdmin && access.monitors.find((item) => item.monitorKey === "social_economic")?.enabled === false ? (locale === "be" ? "Тэхнічныя работы" : "Технические работы") : ""} className={monitorKey === "social_economic" && !wReviewOpen && !networksOpen && !eventOpen ? "active" : ""} onClick={() => switchMonitor("social_economic")}>SEP-Monitor</button>
           <button disabled={!access.profile.isAdmin && access.monitors.find((item) => item.monitorKey === "lukashenko")?.enabled === false} title={!access.profile.isAdmin && access.monitors.find((item) => item.monitorKey === "lukashenko")?.enabled === false ? (locale === "be" ? "Тэхнічныя работы" : "Технические работы") : ""} className={monitorKey === "lukashenko" && !wReviewOpen && !networksOpen && !eventOpen ? "active" : ""} onClick={() => switchMonitor("lukashenko")}>L-Monitor</button>
+          {access.canOpenModule("world_trends") && <button className={monitorKey === "world_trends" && !wReviewOpen && !networksOpen && !eventOpen ? "active" : ""} onClick={() => switchMonitor("world_trends")}>World Trends</button>}
           <button
             title={!wReviewAllowed ? (locale === "be" ? "W-Review пакуль недаступны для вашага ўліковага запісу" : "W-Review пока недоступен для вашей учётной записи") : ""}
             className={wReviewOpen ? "active" : ""}
@@ -532,7 +538,7 @@ export default function App() {
           <span className="nav-icon">✎</span><span>{locale === "be" ? "Рэдактар агляду" : "Редактор обзора"}</span>
         </button>
         {workroomButton}
-        <div className="sidebar-spacer" /></> : wReviewOpen && wReviewAllowed ? <><div className="nav-label">{t("nav.label")}</div>{workroomButton}<button className="nav-item" onClick={() => { setTranscriptionOpen(true); setWReviewOpen(false); setWorkroomOpen(false); }}><span className="nav-icon">◍</span><span>{locale === "be" ? "Транскрыпцыя" : "Транскрипция"}</span></button><button className={`nav-item ${wReviewSection === "style" ? "active" : ""}`} onClick={() => { setWReviewSection("style"); setWorkroomOpen(false); }}><span className="nav-icon">✦</span><span>{locale === "be" ? "Аўтарскі стыль" : "Авторский стиль"}</span></button><div className="sidebar-spacer" /></> : <><div className="nav-label">{t("nav.label")}</div>{nav.filter((item) => item.key !== "data" && (item.key !== "sources" || access.profile.isAdmin)).map((item) => <button key={item.key} className={`nav-item ${view === item.key ? "active" : ""}`} onClick={() => navigate(item.key)}><span className="nav-icon">{item.icon}</span><span>{item.label}{item.key === "report" && report.pendingCount > 0 && <span className="report-count-badge">{report.pendingCount}</span>}</span></button>)}{workroomButton}<button className={`nav-item ${transcriptionOpen ? "active" : ""}`} onClick={() => { setTranscriptionOpen(true); setWReviewOpen(false); setWorkroomOpen(false); }}><span className="nav-icon">◍</span><span>{locale === "be" ? "Транскрыпцыя" : "Транскрипция"}</span></button>{!access.profile.isAdmin && <button className="nav-item" disabled={syncBusy || monitorBlocked} onClick={() => void performSync(syncSettings)}><span className="nav-icon">↻</span><span>{syncBusy ? (locale === "be" ? "Сінхранізацыя…" : "Синхронизация…") : (locale === "be" ? "Сінхранізацыя" : "Синхронизация")}</span></button>}{access.profile.isAdmin && nav.filter((item) => item.key === "data").map((item) => <button key={item.key} className={`nav-item ${view === item.key ? "active" : ""}`} onClick={() => navigate(item.key)}><span className="nav-icon">{item.icon}</span>{item.label}</button>)}<div className="sidebar-spacer" />{access.profile.isAdmin ? <button className="side-status side-status-button" onClick={() => navigate("data")} title={t("data.syncNow")}><span className={`status-dot ${syncBusy ? "pulse" : ""}`} /><div><b>{syncSettings.autoSync ? t("sync.autoLabel") : t("status.localDb")}</b><small>{syncSettings.autoSync && syncSettings.repository ? (syncStatusText || t("status.ready")) : dashboard ? t("status.stats", { docs: dashboard.publications, sources: dashboard.activeSources }) : t("status.initializing")}</small></div></button> : <div className="side-status"><span className="status-dot" /><div><b>{t("status.localDb")}</b><small>{dashboard ? t("status.stats", { docs: dashboard.publications, sources: dashboard.activeSources }) : t("status.initializing")}</small></div></div>}</>}</aside>}
+        <div className="sidebar-spacer" /></> : wReviewOpen && wReviewAllowed ? <><div className="nav-label">{t("nav.label")}</div>{workroomButton}<button className="nav-item" onClick={() => { setTranscriptionOpen(true); setWReviewOpen(false); setWorkroomOpen(false); }}><span className="nav-icon">◍</span><span>{locale === "be" ? "Транскрыпцыя" : "Транскрипция"}</span></button><button className={`nav-item ${wReviewSection === "style" ? "active" : ""}`} onClick={() => { setWReviewSection("style"); setWorkroomOpen(false); }}><span className="nav-icon">✦</span><span>{locale === "be" ? "Аўтарскі стыль" : "Авторский стиль"}</span></button><div className="sidebar-spacer" /></> : <><div className="nav-label">{t("nav.label")}</div>{nav.filter((item) => item.key !== "data" && (item.key !== "sources" || access.profile.isAdmin && monitorKey !== "world_trends")).map((item) => <button key={item.key} className={`nav-item ${view === item.key ? "active" : ""}`} onClick={() => navigate(item.key)}><span className="nav-icon">{item.icon}</span><span>{item.label}{item.key === "report" && report.pendingCount > 0 && <span className="report-count-badge">{report.pendingCount}</span>}</span></button>)}{workroomButton}<button className={`nav-item ${transcriptionOpen ? "active" : ""}`} onClick={() => { setTranscriptionOpen(true); setWReviewOpen(false); setWorkroomOpen(false); }}><span className="nav-icon">◍</span><span>{locale === "be" ? "Транскрыпцыя" : "Транскрипция"}</span></button>{!access.profile.isAdmin && <button className="nav-item" disabled={syncBusy || monitorBlocked} onClick={() => void performSync(syncSettings)}><span className="nav-icon">↻</span><span>{syncBusy ? (locale === "be" ? "Сінхранізацыя…" : "Синхронизация…") : (locale === "be" ? "Сінхранізацыя" : "Синхронизация")}</span></button>}{access.profile.isAdmin && nav.filter((item) => item.key === "data").map((item) => <button key={item.key} className={`nav-item ${view === item.key ? "active" : ""}`} onClick={() => navigate(item.key)}><span className="nav-icon">{item.icon}</span>{item.label}</button>)}<div className="sidebar-spacer" />{access.profile.isAdmin ? <button className="side-status side-status-button" onClick={() => navigate("data")} title={t("data.syncNow")}><span className={`status-dot ${syncBusy ? "pulse" : ""}`} /><div><b>{syncSettings.autoSync ? t("sync.autoLabel") : t("status.localDb")}</b><small>{syncSettings.autoSync && syncSettings.repository ? (syncStatusText || t("status.ready")) : dashboard ? t("status.stats", { docs: dashboard.publications, sources: dashboard.activeSources }) : t("status.initializing")}</small></div></button> : <div className="side-status"><span className="status-dot" /><div><b>{t("status.localDb")}</b><small>{dashboard ? t("status.stats", { docs: dashboard.publications, sources: dashboard.activeSources }) : t("status.initializing")}</small></div></div>}</>}</aside>}
       <main className="content">{eventOpen && eventAllowed ? <EventTraceView key={access.session!.userId} /> : networksOpen && networksAllowed ? <NetworksView key={`${access.session.userId}:${access.profile.isAdmin}`} page={networksPage} platform={networksPlatform} onPlatformChange={setNetworksPlatform} /> : transcriptionOpen ? <TranscriptionView /> : wReviewOpen && wReviewAllowed ? <WReviewView key={access.session!.userId} userId={access.session!.userId} section={wReviewSection} onCloseStyle={() => setWReviewSection("review")} /> : standardContent}</main>
     </div>
     <SearchOverlay key={monitorKey} query={globalQuery} open={searchOpen} onClose={() => setSearchOpen(false)} onShowArchive={showArchiveForSearch} /><WorkroomDrawer key={access.session.userId} open={workroomOpen} onClose={() => setWorkroomOpen(false)} onUnreadChange={setWorkroomUnread} />

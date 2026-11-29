@@ -6,6 +6,7 @@ import type {
   ArchiveQuery,
   DatabaseStats,
   DashboardOverview,
+  WorldTrendsOverview,
   EditorialSource,
   ImportResult,
   RunPublication,
@@ -24,6 +25,7 @@ import type {
 let activeMonitorKey = "social_economic";
 
 export const desktopApi = {
+  worldTrends: (periodDays: 1 | 3 | 7) => invoke<WorldTrendsOverview>("get_world_trends_overview", { periodDays }),
   setActiveMonitorKey: (monitorKey: string) => { activeMonitorKey = monitorKey; },
   activeMonitorKey: () => activeMonitorKey,
   stats: () => invoke<DatabaseStats>("get_database_stats", { monitorKey: activeMonitorKey }),
@@ -109,6 +111,8 @@ export const desktopApi = {
     invoke<SyncResult>("sync_server_artifacts", { baseUrl, anonKey, accessToken, monitorKey: activeMonitorKey }),
   syncServerFor: (monitorKey: string, baseUrl: string, anonKey: string, accessToken: string) =>
     invoke<SyncResult>("sync_server_artifacts", { baseUrl, anonKey, accessToken, monitorKey }),
+  replaceModerationSnapshotFor: (monitorKey: string, snapshot: PublicationModerationSnapshot) =>
+    invoke<void>("replace_moderation_snapshot", { monitorKey, flags: snapshot.flags, exclusions: snapshot.exclusions }),
   replaceModerationSnapshot: (snapshot: PublicationModerationSnapshot) =>
     invoke<void>("replace_moderation_snapshot", { monitorKey: activeMonitorKey, flags: snapshot.flags, exclusions: snapshot.exclusions }),
   getSetting: (key: string) => invoke<string | null>("get_app_setting", { key }),

@@ -37,6 +37,39 @@ pub struct BundleFiles {
     pub run_metrics: String,
     pub entities: Option<String>,
     pub full_texts: Option<String>,
+    pub trends: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldSourceStats {
+    pub id: i64,
+    pub name: String,
+    pub domain: Option<String>,
+    pub day: i64,
+    pub week: i64,
+    pub month: i64,
+    pub year: i64,
+    pub all_time: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldTrendSummary {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub source_count: i64,
+    pub last_seen_at: String,
+    pub publications: Vec<PublicationSummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldTrendsOverview {
+    pub generated_at: Option<String>,
+    pub sources: Vec<WorldSourceStats>,
+    pub trends: Vec<WorldTrendSummary>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { monitors } from "./monitor-config.ts";
 import { filterLMonitorBundle } from "./l-monitor-bundle.ts";
 import {
   FALLBACK_BUCKET, FALLBACK_MAX_BYTES, FALLBACK_ID_BASE, fallbackArtifactId,
@@ -17,23 +18,7 @@ const headers = {
 // 0.9.0 is the first versioned Windows build that imports the Assistant feed.
 const firstAssistantVersion = "0.9.0";
 
-const monitors: Record<string, { repo: string; prefix: string; secret: string }> = {
-  social_economic: {
-    repo: "uladzislaureutt-jpg/SE-monitor",
-    prefix: "dashboard-bundle-social-",
-    secret: "GITHUB_SE_MONITOR_TOKEN",
-  },
-  lukashenko: {
-    repo: "vladreuth-cmd/M-Trouble",
-    prefix: "dashboard-bundle-l-monitor-",
-    secret: "GITHUB_L_MONITOR_TOKEN",
-  },
-  tiktok: {
-    repo: "vlreuth-ctrl/TikTok-Monitor",
-    prefix: "dashboard-bundle-tiktok-",
-    secret: "GITHUB_TIKTOK_MONITOR_TOKEN",
-  },
-};
+
 
 function versionAtLeast(current: string, minimum: string) {
   const parse = (value: string) => value.split(".").map((part) => Number(part.replace(/\D.*$/, "")) || 0);

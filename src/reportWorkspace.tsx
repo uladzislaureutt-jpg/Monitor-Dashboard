@@ -65,7 +65,7 @@ function normalize(raw: unknown, monitorKey: string): ReportState {
   const items = Array.isArray(value.items)
     ? value.items
         .filter((item): item is ReportDraftItem => Boolean(item && typeof item === "object" && typeof (item as ReportDraftItem).documentUid === "string"))
-        .slice(0, monitorKey === "lukashenko" ? undefined : SEP_MAX_ITEMS)
+        .slice(0, monitorKey !== "social_economic" ? undefined : SEP_MAX_ITEMS)
         .map((item) => ({
           ...item,
           sourceQuality: normalizeQuality(item),
@@ -140,7 +140,7 @@ export function ReportProvider({ children }: { children: ReactNode }) {
 
   const toggle = useCallback(async (item: PublicationSummary) => {
     if (contains(item.documentUid)) { remove(item.documentUid); return; }
-    if (monitorKey !== "lukashenko" && state.items.length >= SEP_MAX_ITEMS) throw new Error("REPORT_MAX_ITEMS");
+    if (monitorKey === "social_economic" && state.items.length >= SEP_MAX_ITEMS) throw new Error("REPORT_MAX_ITEMS");
     setBusyDocumentUid(item.documentUid);
     try {
       const editorial = await desktopApi.editorialSource(item.documentUid);
@@ -272,7 +272,7 @@ export function ReportProvider({ children }: { children: ReactNode }) {
     ...state,
     ready,
     busyDocumentUid,
-    maxItems: monitorKey === "lukashenko" ? null : SEP_MAX_ITEMS,
+    maxItems: monitorKey !== "social_economic" ? null : SEP_MAX_ITEMS,
     fullTextCount,
     partialTextCount,
     missingFullTextCount,
