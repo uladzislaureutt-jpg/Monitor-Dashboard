@@ -356,6 +356,18 @@ fn server_post_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(&text).map_err(|e| format!("Сервер синхронизации вернул неожиданный JSON: {e}; body={text}"))
 }
 
+fn world_sync_cache(db_path:&Path)->Result<serde_json::Value,String>{
+    let conn=db::open_database(db_path)?;
+    let mut stmt=conn.prepare("SELECT d.document_uid,json_extract(mi.raw_json,'$.provenance.delivery_sha256'),CASE WHEN d.full_text_quality='FULL_TEXT' AND length(d.full_text)>0 THEN d.full_text_sha256 ELSE NULL END FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' LIMIT 10000").map_err(|e|e.to_string())?;
+    let mut documents=serde_json::Map::new();let mut texts=serde_json::Map::new();
+    let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).map_err(|e|e.to_string())?;
+    for row in rows {let(uid,hash,body)=row.map_err(|e|e.to_string())?;
+        if let Some(hash)=hash {documents.insert(uid.clone(),serde_json::Value::String(hash));}
+        if let Some(hash)=body {texts.insert(uid,serde_json::Value::String(hash));}
+    }
+    Ok(serde_json::json!({"documents":documents,"full_texts":texts}))
+}
+
 fn sync_server_github(
     db_path: &Path,
     base_url: &str,
@@ -425,6 +437,7 @@ fn sync_server_github(
                 "monitor_key": monitor_key,
                 "artifact_id": artifact.id,
                 "app_version": APP_VERSION,
+                "world_cache": if monitor_key=="world_trends" {world_sync_cache(db_path)?} else {serde_json::Value::Null},
             }),
         ) {
             Ok(value) => value,
@@ -474,7 +487,16 @@ fn sync_server_github(
                     skipped_dry_runs.push(run_number);
                     Ok(None)
                 } else {
-                    importer::import_bundle(db_path, &temp_path).map(Some)
+                    let result=importer::import_bundle(db_path, &temp_path);
+                    if monitor_key=="world_trends" && result.as_ref().err().is_some_and(|e|e.contains("WORLD_DELTA_CACHE_MISS")) {
+                        let full:ServerDownload=server_post_json(&client,&base_url,anon_key,access_token,serde_json::json!({"action":"download","monitor_key":monitor_key,"artifact_id":artifact.id,"app_version":APP_VERSION}))?;
+                        if full.artifact_id!=artifact.id||full.run_number!=run_number {return Err("WORLD_RECOVERY_METADATA_MISMATCH".into());}
+                        let bytes=base64::engine::general_purpose::STANDARD.decode(full.zip_base64.as_bytes()).map_err(|e|e.to_string())?;
+                        fs::write(&temp_path,bytes).map_err(|e|e.to_string())?;
+                        let meta=importer::inspect_bundle(&temp_path)?;
+                        if meta.monitor_key!=monitor_key||meta.run_number!=Some(run_number)||meta.dry_run==Some(true){return Err("WORLD_RECOVERY_BUNDLE_MISMATCH".into());}
+                        importer::import_bundle(db_path,&temp_path).map(Some)
+                    } else {result.map(Some)}
                 }
             }
             Err(error) => Err(error),
@@ -624,3 +646,4 @@ pub fn sync_assistant(db_path:&Path,base_url:&str,anon_key:&str,access_token:&st
     }
     Ok(imported)
 }
+

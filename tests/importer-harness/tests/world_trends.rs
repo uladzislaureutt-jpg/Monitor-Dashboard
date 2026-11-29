@@ -17,7 +17,80 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  for (key,name,jsonl) in [("manifest","manifest.json",false),("publications","publications.jsonl",true),("source_metrics","source_metrics.jsonl",true),("run_metrics","run_metrics.json",false),("trends","trends.json",false)]{
  z.start_file(name,SimpleFileOptions::default()).unwrap();
  let text=if jsonl {value[key].as_array().unwrap().iter().map(|v|v.to_string()+"\n").collect::<String>()}else{value[key].to_string()};z.write_all(text.as_bytes()).unwrap();
- }z.finish().unwrap();p
+ }
+ if let Some(rows)=value.get("full_texts").and_then(Value::as_array){
+  z.start_file("full_texts.jsonl",SimpleFileOptions::default()).unwrap();
+  z.write_all(rows.iter().map(|v|v.to_string()+"\n").collect::<String>().as_bytes()).unwrap();
+ }
+ z.finish().unwrap();p
+}
+
+#[test]fn selected_policy_cleans_raw_cards_but_keeps_operator_work(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut first=package(&path,1,0,11);
+ for name in ["saved","noise"] {
+  let mut p=first["publications"][0].clone();p["document_id"]=json!(format!("wt-doc:{name}"));p["monitor_item_id"]=json!(format!("wt-item:{name}"));
+  p["publication"]["url"]=json!(format!("https://s0.example.org/{name}"));p["publication"]["normalized_url"]=p["publication"]["url"].clone();
+  first["publications"].as_array_mut().unwrap().push(p);
+ }
+ let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ db::set_app_setting(&path,"report.workspace.world_trends.v1",r#"{"items":[{"documentUid":"wt-doc:saved","editorialText":"Operator's edited work"}]}"#).unwrap();
+ let mut next=package(&path,2,0,11);next["run_metrics"]["publication_policy"]=json!("published_trend_members");
+ let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:noise'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:saved'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+ assert!(db::get_app_setting(&path,"report.workspace.world_trends.v1").unwrap().unwrap().contains("Operator's edited work"));
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().sources.iter().map(|s|s.all_time).sum::<i64>(),3);
+ drop(conn);fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn retention_preserves_original_text_of_used_articles_and_statistics(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let old=package(&path,1,20,11);let zip=zip_bundle(&dir,&old);importer::import_bundle(&path,&zip).unwrap();
+ db::set_app_setting(&path,"report.workspace.world_trends.v1",r#"{"items":[{"documentUid":"wt-doc:a20-0"}]}"#).unwrap();
+ let conn=db::open_database(&path).unwrap();conn.execute("UPDATE documents SET full_text='Original preserved text',full_text_quality='FULL_TEXT' WHERE document_uid='wt-doc:a20-0'",[]).unwrap();
+ conn.execute("INSERT INTO monitors(monitor_key,display_name) VALUES('other','Other')",[]).unwrap();
+ conn.execute("INSERT INTO monitor_items(monitor_item_uid,monitor_id,document_id,raw_json) SELECT 'other-copy',(SELECT id FROM monitors WHERE monitor_key='other'),id,'{}' FROM documents WHERE document_uid='wt-doc:a20-1'",[]).unwrap();drop(conn);
+ let mut next=package(&path,2,0,11);next["run_metrics"]["publication_policy"]=json!("published_trend_members");let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:a20-2'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE document_uid='wt-doc:a20-1'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+ assert_eq!(db::editorial_source(&path,"world_trends","wt-doc:a20-0").unwrap().unwrap().full_text.unwrap(),"Original preserved text");
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().sources.iter().map(|s|s.all_time).sum::<i64>(),6);
+ assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);
+ assert_eq!(conn.query_row("SELECT COUNT(*) FROM monitor_items mi JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='other'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+ drop(conn);fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn one_recovery_package_restores_displaced_trends(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let old=package(&path,1,2,11);let mut next=package(&path,2,0,11);
+ next["publications"].as_array_mut().unwrap().extend(old["publications"].as_array().unwrap().clone());
+ next["run_metrics"]["publication_policy"]=json!("published_trend_members");
+ next["run_metrics"]["published_trend_history"]=json!([{"at":old["manifest"]["run"]["started_at"],"trend":old["trends"][0]}]);
+ let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends.len(),1);
+ assert_eq!(db::world_trends_overview(&path,3).unwrap().trends.len(),2);
+ assert_eq!(db::world_trends_overview(&path,3).unwrap().sources.iter().map(|s|s.week).sum::<i64>(),6);
+ fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn delta_rehydrates_only_exact_cached_records_and_keeps_import_idempotent(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut first=package(&path,1,0,11);let hash="a".repeat(64);let mut cache=serde_json::Map::new();
+ for p in first["publications"].as_array_mut().unwrap(){p["provenance"]=json!({"delivery_sha256":hash});cache.insert(p["document_id"].as_str().unwrap().into(),json!(hash));}
+ let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();let original:String=conn.query_row("SELECT bundle_sha256 FROM runs WHERE run_number=1",[],|r|r.get(0)).unwrap();drop(conn);
+ let mut delta=first.clone();delta["publications"]=json!([]);delta["run_metrics"]["cached_publications"]=json!(cache);delta["run_metrics"]["full_checkpoint_sha256"]=json!(original);
+ let zip=zip_bundle(&dir,&delta);assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"already_imported");
+ delta["manifest"]["run"]["run_number"]=json!(2);delta["manifest"]["run"]["github_run_id"]=json!("2");delta["run_metrics"]["full_checkpoint_sha256"]=json!("b".repeat(64));
+ delta["manifest"]["files"]["full_texts"]=json!("full_texts.jsonl");
+ delta["full_texts"]=json!([{"schema_version":"0.3","monitor_key":"world_trends","document_id":"wt-doc:a0-0","text":"Complete original body for subsequent editorial work.","quality":"FULL_TEXT","text_sha256":"body-hash","text_length":51}]);
+ let zip=zip_bundle(&dir,&delta);importer::import_bundle(&path,&zip).unwrap();
+ assert_eq!(db::editorial_source(&path,"world_trends","wt-doc:a0-0").unwrap().unwrap().full_text.unwrap(),"Complete original body for subsequent editorial work.");
+ delta["run_metrics"]["cached_publications"]["wt-doc:a0-0"]=json!("wrong-cache-version");let zip=zip_bundle(&dir,&delta);assert!(importer::import_bundle(&path,&zip).unwrap_err().contains("WORLD_DELTA_CACHE_MISS"));
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends.len(),1);fs::remove_dir_all(dir).unwrap();
 }
 #[test]fn overlapping_runs_are_unique_and_catalog_is_dynamic(){
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
@@ -68,7 +141,7 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let mut v=package(&path,1,0,11);let mut unknown=v["publications"][0].clone();unknown["document_id"]=json!("wt-doc:unknown");unknown["monitor_item_id"]=json!("wt-item:unknown");unknown["publication"]["url"]=json!("https://s0.example.org/unknown");unknown["publication"]["normalized_url"]=json!("https://s0.example.org/unknown");unknown["publication"]["published_at"]=Value::Null;v["publications"].as_array_mut().unwrap().push(unknown);v["run_metrics"]["final_publications"]=json!(4);
  let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
  let conn=db::open_database(&path).unwrap();conn.execute("INSERT INTO moderation_flags VALUES('world_trends','wt-doc:a0-0','editor','Editor',datetime('now'))",[]).unwrap();
- let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),4);assert_eq!(view.sources.iter().map(|s|s.day).sum::<i64>(),3);
+ let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),3);assert_eq!(view.sources.iter().map(|s|s.day).sum::<i64>(),3);
  assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","",&[],"newest",30,0).unwrap().total,3);drop(conn);fs::remove_dir_all(dir).unwrap();
 }
 
@@ -112,3 +185,4 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,3);
  fs::remove_dir_all(dir).unwrap();
 }
+

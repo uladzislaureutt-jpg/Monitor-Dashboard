@@ -95,7 +95,24 @@ pub fn import_collector_bundle(db_path:&Path,value:Value)->Result<ImportResult,S
     validate_and_ingest(db_path,Path::new("L-News-Assistant"),parsed)
 }
 
-fn validate_and_ingest(db_path:&Path,input_path:&Path,parsed:ParsedBundle)->Result<ImportResult,String>{
+fn validate_and_ingest(db_path:&Path,input_path:&Path,mut parsed:ParsedBundle)->Result<ImportResult,String>{
+
+    // The authenticated sync endpoint may omit records acknowledged by this
+    // exact local database. Rehydrate only matching cached hashes before the
+    // ordinary contract and trend membership validation.
+    if parsed.manifest.monitor.key=="world_trends" {
+        if let Some(omitted)=parsed.run_metrics.get("cached_publications").and_then(Value::as_object) {
+            if omitted.len()>10000 {return Err("WORLD_DELTA_CACHE_LIMIT".into());}
+            let conn=open_database(db_path)?;
+            for (uid,hash) in omitted {
+                let raw:Option<String>=conn.query_row("SELECT mi.raw_json FROM monitor_items mi JOIN documents d ON d.id=mi.document_id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' AND d.document_uid=?1",[uid],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                let value:Value=serde_json::from_str(&raw.ok_or("WORLD_DELTA_CACHE_MISS")?).map_err(|e|e.to_string())?;
+                if value.pointer("/provenance/delivery_sha256")!=Some(hash) {return Err("WORLD_DELTA_CACHE_MISS".into());}
+                parsed.publications.push(serde_json::from_value(value.clone()).map_err(|e|e.to_string())?);
+                parsed.publication_values.push(value);
+            }
+        }
+    }
 
     ensure_supported_contract(&parsed.manifest.dashboard_contract_version)?;
     validate_json("manifest.json", MANIFEST_SCHEMA, &parsed.manifest_value)?;
@@ -107,6 +124,12 @@ fn validate_and_ingest(db_path:&Path,input_path:&Path,parsed:ParsedBundle)->Resu
         validate_json(&format!("source_metrics.jsonl:строка {}", index + 1), SOURCE_METRICS_SCHEMA, value)?;
     }
     validate_semantic_consistency(&parsed)?;
+    if parsed.manifest.monitor.key=="world_trends" && parsed.run_metrics.get("cached_publications").and_then(Value::as_object).is_some() {
+        if let Some(hash)=parsed.run_metrics.get("full_checkpoint_sha256").and_then(Value::as_str) {
+            if hash.len()!=64 || !hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err("WORLD_DELTA_INVALID_HASH".into());}
+            parsed.bundle_sha256=hash.to_owned();
+        }
+    }
 
     let conn = open_database(db_path)?;
     ingest(&conn, input_path, parsed)
@@ -354,7 +377,14 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
         });
 
     if let Some((run_id, old_hash)) = existing_run(&tx, monitor_id, &external_run_key)? {
-        if old_hash == parsed.bundle_sha256 {
+        let mut needs_text_repair=false;
+        if parsed.manifest.monitor.key=="world_trends" {
+            for text in &parsed.full_texts {
+                let stored:Option<String>=tx.query_row("SELECT full_text_sha256 FROM documents WHERE document_uid=?1 AND length(full_text)>0",[&text.document_id],|r|r.get(0)).optional().map_err(|e|e.to_string())?.flatten();
+                if stored.as_deref()!=text.text_sha256.as_deref(){needs_text_repair=true;break;}
+            }
+        }
+        if old_hash == parsed.bundle_sha256 && !needs_text_repair {
             write_import_log(
                 &tx,
                 Some(run_id),
@@ -418,6 +448,9 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
     }
     if parsed.manifest.files.entities.is_some() {
         ingest_entities(&tx, &parsed.publications, &parsed.entities, &document_ids)?;
+    }
+    if parsed.manifest.monitor.key=="world_trends" && parsed.manifest.run.dry_run!=Some(true) {
+        maintain_world_archive(&tx,&parsed,&document_ids)?;
     }
     if parsed.input_kind == "collector-json" {
         if let Some(withdrawn) = parsed.run_metrics["withdrawn_document_ids"].as_array() {
@@ -510,6 +543,104 @@ fn upsert_run(
         |row| row.get(0),
     )
     .map_err(|e| format!("Не удалось найти run после записи: {e}"))
+}
+
+fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&HashMap<String,i64>)->Result<(),String>{
+    // Seed every historical participant before deleting any raw-feed cards.
+    tx.execute_batch(r#"
+        INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at)
+        SELECT CAST(j.value AS INTEGER),MIN(r.started_at),MAX(r.started_at)
+        FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id JOIN monitors m ON m.id=r.monitor_id,
+             json_each(t.document_ids_json) j
+        WHERE m.monitor_key='world_trends' AND r.dry_run=0
+        GROUP BY CAST(j.value AS INTEGER)
+        ON CONFLICT(document_id) DO UPDATE SET
+          first_selected_at=MIN(first_selected_at,excluded.first_selected_at),
+          last_selected_at=MAX(last_selected_at,excluded.last_selected_at);
+    "#).map_err(|e|e.to_string())?;
+    if let Some(history)=parsed.run_metrics.get("published_trend_history").and_then(Value::as_array){
+        if history.len()>1500 {return Err("WORLD_HISTORY_LIMIT".into());}
+        for row in history {
+            let at=str_field(row,"at").ok_or("WORLD_HISTORY_DATE")?;
+            let valid:bool=tx.query_row("SELECT datetime(?1) IS NOT NULL AND datetime(?1)<=datetime('now','+5 minutes')",[at],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !valid{return Err("WORLD_HISTORY_DATE".into());}
+            let trend=&row["trend"];
+            let id=str_field(trend,"id").filter(|s|s.len()<=200).ok_or("WORLD_HISTORY_ID")?;
+            let members=trend.get("articles").and_then(Value::as_array).filter(|a|(3..=6).contains(&a.len())).ok_or("WORLD_HISTORY_MEMBERS")?;
+            let count=int_field(trend,"source_count").filter(|v|*v>=3&&*v<=30).ok_or("WORLD_HISTORY_COVERAGE")?;
+            let mut ids=Vec::new();let mut newsrooms=std::collections::HashSet::new();
+            for member in members {
+                let uid=format!("wt-doc:{}",str_field(member,"id").ok_or("WORLD_HISTORY_MEMBER_ID")?);
+                let source=str_field(member,"source_id").ok_or("WORLD_HISTORY_SOURCE")?;
+                if !newsrooms.insert(source){return Err("WORLD_HISTORY_DUPLICATE_SOURCE".into());}
+                let publication=parsed.publications.iter().find(|p|p.document_id==uid).ok_or("WORLD_HISTORY_MISSING_DOCUMENT")?;
+                let expected=parsed.source_metrics.iter().find(|s|str_field(s,"source_id")==Some(source)).and_then(|s|str_field(s,"source"));
+                if expected!=Some(publication.source.name.as_str())||str_field(member,"url")!=Some(publication.publication.url.as_str()) {return Err("WORLD_HISTORY_SOURCE_MISMATCH".into());}
+                let document=*documents.get(&uid).ok_or("WORLD_HISTORY_MAPPING")?;
+                ids.push(document);
+                tx.execute("INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at) VALUES(?1,?2,?2) ON CONFLICT(document_id) DO UPDATE SET first_selected_at=MIN(first_selected_at,excluded.first_selected_at),last_selected_at=MAX(last_selected_at,excluded.last_selected_at)",params![document,at]).map_err(|e|e.to_string())?;
+            }
+            if count<newsrooms.len() as i64{return Err("WORLD_HISTORY_COVERAGE".into());}
+            if let Some(coverage)=trend.get("coverage").and_then(Value::as_array){
+                let actual:std::collections::HashSet<&str>=coverage.iter().filter_map(|v|str_field(v,"source_id")).collect();
+                if actual.len()!=count as usize||!actual.is_superset(&newsrooms){return Err("WORLD_HISTORY_COVERAGE".into());}
+            }
+            tx.execute("INSERT INTO world_trend_history(trend_id,snapshot_at,title,summary,source_count,score,document_ids_json) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(trend_id,snapshot_at) DO UPDATE SET title=excluded.title,summary=excluded.summary,source_count=excluded.source_count,score=excluded.score,document_ids_json=excluded.document_ids_json",
+                params![id,at,str_field(trend,"title").ok_or("WORLD_HISTORY_TITLE")?,str_field(trend,"summary").ok_or("WORLD_HISTORY_SUMMARY")?,count,trend.get("score").and_then(Value::as_f64).unwrap_or(0.0),serde_json::to_string(&ids).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+        }
+    }
+    tx.execute_batch(r#"
+        INSERT OR IGNORE INTO world_publication_ledger(document_uid,source_id,published_at)
+        SELECT d.document_uid,d.source_id,d.published_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL;
+    "#).map_err(|e|e.to_string())?;
+    if parsed.run_metrics.get("publication_policy").and_then(Value::as_str)==Some("published_trend_members") {
+        tx.execute("INSERT INTO app_settings(key,value) VALUES('world_trends.archive_policy.v1','selected') ON CONFLICT(key) DO UPDATE SET value='selected'",[]).map_err(|e|e.to_string())?;
+        if let Some(membership)=parsed.run_metrics.get("selected_membership").and_then(Value::as_object){
+            if membership.len()>10000{return Err("WORLD_MEMBERSHIP_LIMIT".into());}
+            for (uid,row) in membership {
+                let doc=*documents.get(uid).ok_or("WORLD_MEMBERSHIP_DOCUMENT")?;
+                let publication=parsed.publications.iter().find(|p|&p.document_id==uid).ok_or("WORLD_MEMBERSHIP_DOCUMENT")?;
+                if publication.provenance.as_ref().and_then(|p|p.get("published_trend_member")).and_then(Value::as_bool)!=Some(true){return Err("WORLD_MEMBERSHIP_PROVENANCE".into());}
+                let first=str_field(row,"first_selected_at").ok_or("WORLD_MEMBERSHIP_DATE")?;
+                let last=str_field(row,"last_selected_at").ok_or("WORLD_MEMBERSHIP_DATE")?;
+                let valid:bool=tx.query_row("SELECT datetime(?1) IS NOT NULL AND datetime(?2) IS NOT NULL AND datetime(?1)<=datetime(?2) AND datetime(?2)<=datetime('now','+5 minutes')",params![first,last],|r|r.get(0)).map_err(|e|e.to_string())?;
+                if !valid{return Err("WORLD_MEMBERSHIP_DATE".into());}
+                tx.execute("INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at) VALUES(?1,?2,?3) ON CONFLICT(document_id) DO UPDATE SET first_selected_at=MIN(first_selected_at,excluded.first_selected_at),last_selected_at=MAX(last_selected_at,excluded.last_selected_at)",params![doc,first,last]).map_err(|e|e.to_string())?;
+            }
+            tx.execute("INSERT OR IGNORE INTO world_publication_ledger(document_uid,source_id,published_at) SELECT d.document_uid,d.source_id,d.published_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL",[]).map_err(|e|e.to_string())?;
+        }
+    }
+    let enabled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM app_settings WHERE key='world_trends.archive_policy.v1')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !enabled{return Ok(());}
+    // Permanent protection for drafts, past operator selections and manual text.
+    tx.execute_batch(r#"
+        INSERT OR IGNORE INTO world_document_pins(document_uid)
+        SELECT json_extract(j.value,'$.documentUid') FROM app_settings a,
+          json_each(CASE WHEN a.key='report.workspace.world_trends.v1' AND json_valid(a.value) THEN json_extract(a.value,'$.items') ELSE '[]' END) j
+        WHERE json_extract(j.value,'$.documentUid') IS NOT NULL;
+        INSERT OR IGNORE INTO world_document_pins(document_uid)
+        SELECT document_uid FROM moderation_flags WHERE monitor_key='world_trends'
+        UNION SELECT document_uid FROM moderation_exclusions WHERE monitor_key='world_trends'
+        UNION SELECT d.document_uid FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
+          WHERE m.monitor_key='world_trends' AND (LOWER(COALESCE(d.full_text_transport,'')) LIKE '%manual%' OR LOWER(COALESCE(d.full_text_extraction_strategy,'')) LIKE '%manual%');
+        DELETE FROM world_trend_history WHERE datetime(snapshot_at)<datetime('now','-14 days');
+        DELETE FROM world_trend_snapshots WHERE run_id IN (SELECT r.id FROM runs r JOIN monitors m ON m.id=r.monitor_id WHERE m.monitor_key='world_trends' AND datetime(r.started_at)<datetime('now','-14 days'));
+        CREATE TEMP TABLE IF NOT EXISTS world_cleanup_documents(id INTEGER PRIMARY KEY);
+        DELETE FROM world_cleanup_documents;
+        INSERT INTO world_cleanup_documents(id)
+        SELECT d.id FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
+        LEFT JOIN world_published_documents p ON p.document_id=d.id
+        WHERE m.monitor_key='world_trends' AND (p.document_id IS NULL OR datetime(p.last_selected_at)<datetime('now','-14 days'))
+          AND NOT EXISTS(SELECT 1 FROM world_document_pins pin WHERE pin.document_uid=d.document_uid);
+        DELETE FROM monitor_items WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND document_id IN (SELECT id FROM world_cleanup_documents);
+        DELETE FROM documents WHERE id IN (SELECT id FROM world_cleanup_documents) AND NOT EXISTS(SELECT 1 FROM monitor_items mi WHERE mi.document_id=documents.id);
+        DELETE FROM events WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND NOT EXISTS(SELECT 1 FROM event_items ei WHERE ei.event_id=events.id);
+        DELETE FROM world_headline_translations WHERE NOT EXISTS(SELECT 1 FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' AND d.title=world_headline_translations.original);
+        UPDATE runs SET run_metrics_json=json_remove(run_metrics_json,'$.headline_translations_ru','$.selected_membership','$.published_trend_history','$.cached_publications')
+          WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND json_valid(run_metrics_json);
+        DELETE FROM world_cleanup_documents;
+    "#).map_err(|e|format!("WORLD_ARCHIVE_CLEANUP: {e}"))?;
+    Ok(())
 }
 
 fn ingest_world_trends(
@@ -1485,3 +1616,4 @@ mod identity_integration_tests {
      std::fs::remove_dir_all(dir).unwrap();
  }
 }
+

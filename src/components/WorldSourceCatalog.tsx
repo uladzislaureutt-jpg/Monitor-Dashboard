@@ -30,8 +30,9 @@ export function WorldSourceCatalog() {
   if(rows===null) return <section className="panel world-catalog-panel"><p className="muted">Загрузка…</p></section>;
   return (
     <section className="panel world-catalog-panel" aria-label={be ? "Крыніцы" : "Источники"}>
-      <div className="panel-head"><div><h3>{be ? "Крыніцы" : "Источники"}</h3><p>{be ? "Унікальныя публікацыі паводле часу выхаду. Каталог абнаўляецца разам з маніторынгам." : "Уникальные публикации по времени выхода. Каталог обновляется вместе с мониторингом."}</p></div></div>
-      <div className="table-wrap"><table className="sources-table world-source-table"><thead><tr><th>{be ? "Рэдакцыя" : "Редакция"}</th><th>1 {be ? "дзень" : "день"}</th><th>7 {be ? "дзён" : "дней"}</th><th>30 {be ? "дзён" : "дней"}</th><th>365 {be ? "дзён" : "дней"}</th><th>{be ? "Увесь час" : "Всё время"}</th></tr></thead><tbody>{sources.map(source => <tr key={source.id}><td><b>{source.name}</b><small>{source.domain}</small></td><td>{source.day}</td><td>{source.week}</td><td>{source.month}</td><td>{source.year}</td><td>{source.allTime}</td></tr>)}</tbody></table></div>
+      <div className="panel-head"><div><h3>{be ? "Крыніцы" : "Источники"}</h3><p>{be ? "Знойдзена — ахоп пошуку за 24 гадзіны. Адабрана — унікальныя ўдзельнікі трэндаў; статыстыка захоўваецца пасля ачысткі архіва." : "Найдено — охват поиска за 24 часа. Отобрано — уникальные участники трендов; статистика сохраняется после очистки архива."}</p></div></div>
+      <div className="table-wrap"><table className="sources-table world-source-table"><thead><tr><th>{be ? "Рэдакцыя" : "Редакция"}</th><th>{be ? "Знойдзена · 24 г" : "Найдено · 24 ч"}</th><th>{be ? "Адабрана · 24 г" : "Отобрано · 24 ч"}</th><th>7 {be ? "дзён" : "дней"}</th><th>30 {be ? "дзён" : "дней"}</th><th>365 {be ? "дзён" : "дней"}</th><th>{be ? "Увесь час" : "Всё время"}</th></tr></thead><tbody>{sources.map(source => <tr key={source.id}><td><b>{source.name}</b><small>{source.domain}</small></td><td>{'foundDay' in source ? source.foundDay ?? 0 : 0}</td><td>{source.day}</td><td>{source.week}</td><td>{source.month}</td><td>{source.year}</td><td>{source.allTime}</td></tr>)}</tbody></table></div>
     </section>
   );
 }
+

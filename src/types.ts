@@ -4,6 +4,7 @@ export type PeriodDays = 1 | 3 | 7 | 30 | 365 | null;
 export type WorldSourceStats = {
   id: number; name: string; domain: string | null;
   day: number; week: number; month: number; year: number; allTime: number;
+  foundDay?: number;
 };
 export type WorldTrendSummary = {
   id: string; title: string; summary: string; sourceCount: number;
@@ -432,3 +433,4 @@ export type TikTokTranscriptResult = {
   segments: TikTokTranscriptSegment[];
   warnings: string[];
 };
+
