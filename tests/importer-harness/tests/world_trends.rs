@@ -197,6 +197,17 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]fn same_package_repairs_translation_cache_after_application_upgrade(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut v=package(&path,6,0,11);v["run_metrics"]["headline_translations_ru"]=json!({"Actual publication 0":"Исправленный перевод"});v["run_metrics"]["headline_translation_revisions"]=json!({"Actual publication 0":2});
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();conn.execute("UPDATE world_headline_translations SET translated='Прежний неудачный перевод',revision=1",[]).unwrap();drop(conn);
+ assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"replaced");
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends[0].publications.iter().find(|p|p.document_uid=="wt-doc:a0-0").unwrap().title,"Исправленный перевод");
+ assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"already_imported");
+ fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]fn translated_titles_enrich_existing_archive_without_overwriting_originals(){
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let first=package(&path,1,0,11);let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
