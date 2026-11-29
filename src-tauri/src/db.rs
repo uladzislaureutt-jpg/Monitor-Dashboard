@@ -148,6 +148,16 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (14)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
+    if current < 15 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let observed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('world_publication_ledger') WHERE name='first_observed_at')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !observed {tx.execute_batch("ALTER TABLE world_publication_ledger ADD COLUMN first_observed_at TEXT;").map_err(|e|e.to_string())?;}
+        let revised:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('world_headline_translations') WHERE name='revision')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !revised {tx.execute_batch("ALTER TABLE world_headline_translations ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;").map_err(|e|e.to_string())?;}
+        tx.execute_batch(include_str!("../migrations/0015_world_dates_and_translations.sql")).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (15)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -345,7 +355,7 @@ fn period_clause(alias: &str, parameter: &str) -> String {
 fn monitor_period_clause(monitor_key: &str, alias: &str, parameter: &str) -> String {
     let dated = period_clause(alias, parameter);
     if monitor_key == "world_trends" {
-        format!("(({parameter} IS NULL AND {alias}.published_at IS NULL) OR {dated})")
+        format!("(datetime(COALESCE({alias}.published_at,{alias}.first_seen_at))<=datetime('now','+5 minutes') AND ({parameter} IS NULL OR datetime(COALESCE({alias}.published_at,{alias}.first_seen_at))>=datetime('now','-'||{parameter}||' days')))")
     } else { dated }
 }
 
@@ -1052,10 +1062,10 @@ pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::mod
                 ORDER BY datetime(COALESCE(r.started_at,r.imported_at)) DESC,r.id DESC LIMIT 1)
         ), counts AS (
             SELECT d.source_id,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-1 day') THEN 1 ELSE 0 END) AS day,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-7 days') THEN 1 ELSE 0 END) AS week,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-30 days') THEN 1 ELSE 0 END) AS month,
-                SUM(CASE WHEN datetime(d.published_at)>=datetime('now','-365 days') THEN 1 ELSE 0 END) AS year,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-1 day') THEN 1 ELSE 0 END) AS day,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-7 days') THEN 1 ELSE 0 END) AS week,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-30 days') THEN 1 ELSE 0 END) AS month,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-365 days') THEN 1 ELSE 0 END) AS year,
                 COUNT(*) AS all_time
             FROM world_publication_ledger d
             WHERE 1=1
@@ -1073,15 +1083,15 @@ pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::mod
         .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     let mut stmt=conn.prepare(r#"
         WITH all_snapshots AS (
-            SELECT t.trend_id,t.title,t.summary,t.source_count,t.score,t.document_ids_json,r.started_at
+            SELECT t.trend_id,t.title,t.summary,t.source_count,t.score,t.document_ids_json,r.started_at,r.run_number AS revision
             FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id JOIN monitors m ON m.id=r.monitor_id
             WHERE m.monitor_key='world_trends' AND r.dry_run=0
               AND datetime(r.started_at)>=datetime('now','-'||?1||' days')
             UNION ALL
-            SELECT trend_id,title,summary,source_count,score,document_ids_json,snapshot_at AS started_at
+            SELECT trend_id,title,summary,source_count,score,document_ids_json,snapshot_at AS started_at,0 AS revision
             FROM world_trend_history WHERE datetime(snapshot_at)>=datetime('now','-'||?1||' days')
         ), snapshots AS (
-            SELECT *,ROW_NUMBER() OVER(PARTITION BY trend_id ORDER BY datetime(started_at) DESC) AS position FROM all_snapshots
+            SELECT *,ROW_NUMBER() OVER(PARTITION BY trend_id ORDER BY datetime(started_at) DESC,revision DESC) AS position FROM all_snapshots
         ) SELECT trend_id,title,summary,source_count,started_at,document_ids_json
           FROM snapshots WHERE position=1 ORDER BY datetime(started_at) DESC,score DESC,trend_id
     "#).map_err(|e|e.to_string())?;

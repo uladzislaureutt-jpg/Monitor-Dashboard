@@ -147,7 +147,54 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
  let conn=db::open_database(&path).unwrap();conn.execute("INSERT INTO moderation_flags VALUES('world_trends','wt-doc:a0-0','editor','Editor',datetime('now'))",[]).unwrap();
  let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),3);assert_eq!(view.sources.iter().map(|s|s.day).sum::<i64>(),3);
- assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","",&[],"newest",30,0).unwrap().total,3);drop(conn);fs::remove_dir_all(dir).unwrap();
+ assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","",&[],"newest",30,0).unwrap().total,4);drop(conn);fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn selected_unknown_date_matches_source_counter_and_can_be_corrected_later(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut first=package(&path,1,0,11);first["publications"][0]["publication"]["published_at"]=Value::Null;
+ let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ let view=db::world_trends_overview(&path,1).unwrap();let source=view.sources.iter().find(|s|s.name=="Editor 0").unwrap();
+ assert_eq!(source.day,1);assert_eq!(source.all_time,1);
+ assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","Editor 0",&[],"newest",30,0).unwrap().total,source.day);
+ let conn=db::open_database(&path).unwrap();assert!(conn.query_row("SELECT published_at IS NULL FROM documents WHERE document_uid='wt-doc:a0-0'",[],|r|r.get::<_,bool>(0)).unwrap());
+ let old:String=conn.query_row("SELECT datetime('now','-20 days')",[],|r|r.get(0)).unwrap();drop(conn);
+ let mut next=first.clone();next["manifest"]["run"]["run_number"]=json!(2);next["manifest"]["run"]["github_run_id"]=json!("2");next["publications"][0]["publication"]["published_at"]=json!(old);
+ let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ let view=db::world_trends_overview(&path,1).unwrap();let source=view.sources.iter().find(|s|s.name=="Editor 0").unwrap();assert_eq!(source.day,0);assert_eq!(source.all_time,1);
+ assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","Editor 0",&[],"newest",30,0).unwrap().total,0);
+ fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn upgrade_backfills_observation_dates_for_existing_selected_documents(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut v=package(&path,1,0,11);v["publications"][0]["publication"]["published_at"]=Value::Null;
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();conn.execute_batch("ALTER TABLE world_publication_ledger DROP COLUMN first_observed_at; ALTER TABLE world_headline_translations DROP COLUMN revision; DELETE FROM schema_migrations WHERE version=15;").unwrap();drop(conn);
+ db::initialize_database(&path).unwrap();let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().find(|s|s.name=="Editor 0").unwrap().day,1);
+ fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn improved_translation_replaces_old_copy_without_downgrade_or_original_changes(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut v=package(&path,1,0,11);v["run_metrics"]["headline_translations_ru"]=json!({"Actual publication 0":"Герой нападения"});
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ v["manifest"]["run"]["run_number"]=json!(2);v["manifest"]["run"]["github_run_id"]=json!("2");
+ v["run_metrics"]["headline_translations_ru"]=json!({"Actual publication 0":"Спасший людей мужчина получил награду"});v["run_metrics"]["headline_translation_revisions"]=json!({"Actual publication 0":2});
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ v["manifest"]["run"]["run_number"]=json!(3);v["manifest"]["run"]["github_run_id"]=json!("3");v["run_metrics"]["headline_translations_ru"]=json!({"Actual publication 0":"Герой нападения"});v["run_metrics"]["headline_translation_revisions"]=json!({});
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT translated FROM world_headline_translations WHERE original='Actual publication 0'",[],|r|r.get::<_,String>(0)).unwrap(),"Спасший людей мужчина получил награду");assert_eq!(conn.query_row("SELECT title FROM documents WHERE document_uid='wt-doc:a0-0'",[],|r|r.get::<_,String>(0)).unwrap(),"Actual publication 0");drop(conn);fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn translated_republication_with_same_analysis_time_prefers_newer_packet(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut first=package(&path,5,0,11);first["trends"][0]["title"]=json!("Неудачная старая формулировка");
+ let zip=zip_bundle(&dir,&first);importer::import_bundle(&path,&zip).unwrap();
+ let mut next=first.clone();next["manifest"]["run"]["run_number"]=json!(6);next["manifest"]["run"]["github_run_id"]=json!("6");next["trends"][0]["title"]=json!("Исправленный русский заголовок");
+ let zip=zip_bundle(&dir,&next);importer::import_bundle(&path,&zip).unwrap();
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends[0].title,"Исправленный русский заголовок");
+ fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]fn translated_titles_enrich_existing_archive_without_overwriting_originals(){

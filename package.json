@@ -1,11 +1,11 @@
 {
   "name": "monitor-dashboard",
   "private": true,
-  "version": "0.9.55",
+  "version": "0.9.56",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node scripts/prepare-readability.mjs",
+    "prebuild": "node scripts/check-release-version.mjs && node scripts/prepare-readability.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "pretauri": "node scripts/prepare-readability.mjs",
