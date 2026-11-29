@@ -83,7 +83,7 @@ function bytesToBase64(bytes: Uint8Array) {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("", { status: 204, headers });
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (req.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
