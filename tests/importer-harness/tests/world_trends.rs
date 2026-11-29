@@ -54,8 +54,17 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let zip=dir.join("actual.zip");fs::write(&zip,include_bytes!("../../fixtures/world-trends-production-20261129.zip")).unwrap();
  let result=importer::import_bundle(&path,&zip).unwrap();assert_eq!(result.publications,504);assert_eq!(result.sources_in_coverage,11);
+ assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",600,0).unwrap().total,504);
  let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT COUNT(*) FROM world_trend_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),9);
  assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE preview_image_url IS NOT NULL",[],|r|r.get::<_,i64>(0)).unwrap(),119);
  assert_eq!(conn.query_row("SELECT COUNT(*) FROM documents WHERE published_at IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),6);
  assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"already_imported");drop(conn);fs::remove_dir_all(dir).unwrap();
+}
+#[test]fn unknown_dates_and_review_flags_have_consistent_archive_counters(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut v=package(&path,1,0,11);let mut unknown=v["publications"][0].clone();unknown["document_id"]=json!("wt-doc:unknown");unknown["monitor_item_id"]=json!("wt-item:unknown");unknown["publication"]["url"]=json!("https://s0.example.org/unknown");unknown["publication"]["normalized_url"]=json!("https://s0.example.org/unknown");unknown["publication"]["published_at"]=Value::Null;v["publications"].as_array_mut().unwrap().push(unknown);v["run_metrics"]["final_publications"]=json!(4);
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ let conn=db::open_database(&path).unwrap();conn.execute("INSERT INTO moderation_flags VALUES('world_trends','wt-doc:a0-0','editor','Editor',datetime('now'))",[]).unwrap();
+ let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().map(|s|s.all_time).sum::<i64>(),4);assert_eq!(view.sources.iter().map(|s|s.day).sum::<i64>(),3);
+ assert_eq!(db::list_publications(&path,"world_trends","",None,"","","",&[],"newest",30,0).unwrap().total,4);assert_eq!(db::list_publications(&path,"world_trends","",Some(1),"","","",&[],"newest",30,0).unwrap().total,3);drop(conn);fs::remove_dir_all(dir).unwrap();
 }

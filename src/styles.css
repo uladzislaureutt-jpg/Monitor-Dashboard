@@ -1688,3 +1688,9 @@ body { background: linear-gradient(180deg, #f7f1e7 0%, #eee5d7 100%); }
   .with-world-trends .module-switch button { padding: 7px 6px; }
   .with-world-trends .global-search-wrap kbd { display:none; }
 }
+.world-story-card .story-related button b { font-size: 12px; line-height: 1.5; }
+.world-story-card .story-related button span { font-size: 11px; line-height: 1.5; }
+.world-panel-head .period-selector.compact button { font-size: 11px; padding: 7px 10px; }
+.world-source-table th { font-size: 11px; }
+.world-source-table td { font-size: 12px; }
+.world-source-table td b { font-size: 13px; }

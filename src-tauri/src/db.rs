@@ -330,6 +330,13 @@ fn period_clause(alias: &str, parameter: &str) -> String {
     )
 }
 
+fn monitor_period_clause(monitor_key: &str, alias: &str, parameter: &str) -> String {
+    let dated = period_clause(alias, parameter);
+    if monitor_key == "world_trends" {
+        format!("(({parameter} IS NULL AND {alias}.published_at IS NULL) OR {dated})")
+    } else { dated }
+}
+
 fn publication_row(row: &Row<'_>) -> rusqlite::Result<PublicationSummary> {
     let official: Option<i64> = row.get(13)?;
     Ok(PublicationSummary {
@@ -555,7 +562,7 @@ fn l_monitor_stories(
     if monitor_key != "lukashenko" {
         return Ok(Vec::new());
     }
-    let period = period_clause("d", "?2");
+    let period = monitor_period_clause(monitor_key, "d", "?2");
     let story_sql = format!(r#"
         SELECT e.id,
                COALESCE(NULLIF(TRIM(e.event_object),''), MIN(d.title)) AS story_title,
@@ -696,7 +703,7 @@ fn latest_overview_cards(
 
 pub fn dashboard_overview(path: &Path, monitor_key: &str, period_days: Option<i64>) -> Result<DashboardOverview, String> {
     let conn = open_database(path)?;
-    let period = period_clause("d", "?2");
+    let period = monitor_period_clause(monitor_key, "d", "?2");
     let base = format!(
         "FROM monitor_items mi JOIN monitors m ON m.id=mi.monitor_id JOIN documents d ON d.id=mi.document_id LEFT JOIN sources s ON s.id=d.source_id LEFT JOIN event_items ei ON ei.monitor_item_id=mi.id AND ei.relation='primary' LEFT JOIN events e ON e.id=ei.event_id WHERE m.monitor_key=?1 AND {period} AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)"
     );
@@ -862,7 +869,7 @@ pub fn list_publications(
         "score" => "COALESCE(mi.score, 0) DESC, COALESCE(datetime(d.published_at), datetime(d.first_seen_at)) DESC",
         _ => "COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at)) DESC, mi.id DESC",
     };
-    let period = period_clause("d", "?2");
+    let period = monitor_period_clause(monitor_key, "d", "?2");
     let selected_sources: Vec<String> = if sources.is_empty() {
         if source.trim().is_empty() { Vec::new() } else { vec![source.trim().to_string()] }
     } else {
@@ -1027,7 +1034,6 @@ pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::mod
             FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
             WHERE m.monitor_key='world_trends'
               AND (d.published_at IS NULL OR datetime(d.published_at)<=datetime('now','+5 minutes'))
-              AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid)
               AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)
             GROUP BY d.source_id
         )
