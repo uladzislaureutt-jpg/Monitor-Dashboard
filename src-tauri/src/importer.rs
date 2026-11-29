@@ -378,13 +378,21 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
 
     if let Some((run_id, old_hash)) = existing_run(&tx, monitor_id, &external_run_key)? {
         let mut needs_text_repair=false;
+        let mut needs_translation_repair=false;
         if parsed.manifest.monitor.key=="world_trends" {
+            if let Some(translations)=parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object){
+                for original in translations.keys().take(15000){
+                    let wanted=parsed.run_metrics.get("headline_translation_revisions").and_then(|v|v.get(original)).and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).unwrap_or(1);
+                    let current:i64=tx.query_row("SELECT COALESCE((SELECT revision FROM world_headline_translations WHERE original=?1),0)",[original],|r|r.get(0)).map_err(|e|e.to_string())?;
+                    if wanted>current{needs_translation_repair=true;break;}
+                }
+            }
             for text in &parsed.full_texts {
                 let stored:Option<String>=tx.query_row("SELECT full_text_sha256 FROM documents WHERE document_uid=?1 AND length(full_text)>0",[&text.document_id],|r|r.get(0)).optional().map_err(|e|e.to_string())?.flatten();
                 if stored.as_deref()!=text.text_sha256.as_deref(){needs_text_repair=true;break;}
             }
         }
-        if old_hash == parsed.bundle_sha256 && !needs_text_repair {
+        if old_hash == parsed.bundle_sha256 && !needs_text_repair && !needs_translation_repair {
             write_import_log(
                 &tx,
                 Some(run_id),
