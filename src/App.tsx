@@ -477,7 +477,7 @@ export default function App() {
       {view === "dashboard" && monitorKey !== "world_trends" && <DashboardView key={monitorKey} monitorKey={monitorKey} data={dashboard} period={period} onPeriodChange={setPeriod} loading={dashboardLoading} onOpenArchive={() => navigate("archive")} latestRun={latestLMonitorRun} latestAssistantRuns={latestAssistantRuns} />}
       {view === "archive" && <ArchiveView key={monitorKey} initialQuery={archiveSeed} monitorKey={monitorKey} />}
       {view === "report" && <ReportView key={monitorKey} />}
-      {view === "analytics" && <AnalyticsView key={monitorKey} data={dashboard} period={period} onPeriodChange={setPeriod} />}
+      {view === "analytics" && <AnalyticsView key={monitorKey} monitorKey={monitorKey} data={dashboard} period={period} onPeriodChange={setPeriod} />}
       {view === "sources" && access.profile.isAdmin && <SourcesView key={monitorKey} monitorKey={monitorKey} />}
       {view === "data" && access.profile.isAdmin && <DataView key={monitorKey} monitorKey={monitorKey} stats={stats} runs={runs.filter((run) => run.monitorKey === monitorKey)} busy={busy} onImport={importBundle} syncSettings={syncSettings} onSaveSyncSettings={saveSyncSettings} onSyncNow={(value) => performSync(value)} syncBusy={syncBusy} syncStatus={syncStatusText} />}
     </>}

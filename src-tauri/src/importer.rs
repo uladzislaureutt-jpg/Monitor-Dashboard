@@ -1194,7 +1194,7 @@ mod identity_integration_tests {
   let dir=test_directory("monitor-cnn-upgrade");let path=dir.join("test.sqlite");crate::db::initialize_database(&path).unwrap();
   let route="/2026/11/27/world/putin-lukashenko-ukraine-russia-mongolia-intl";
   let mut nd=bundle(true,"old-client-cnn",&format!("https://cnn.com{route}"),"Full body. ","FULL_TEXT");nd["manifest"]["run"]["assistant_id"]=json!(3);import(&path,nd);
-  let conn=crate::db::open_database(&path).unwrap();conn.execute("DELETE FROM document_url_aliases WHERE url_key LIKE 'edition:cnn.com:%'",[]).unwrap();conn.execute("DELETE FROM schema_migrations WHERE version=11",[]).unwrap();drop(conn);
+  let conn=crate::db::open_database(&path).unwrap();conn.execute("DELETE FROM document_url_aliases WHERE url_key LIKE 'edition:cnn.com:%'",[]).unwrap();conn.execute("DELETE FROM schema_migrations WHERE version>=11",[]).unwrap();drop(conn);
   crate::db::initialize_database(&path).unwrap();import(&path,bundle(false,"later-github-cnn",&format!("https://lite.cnn.com{route}"),"Lead","SNIPPET"));
   let conn=crate::db::open_database(&path).unwrap();assert_eq!(conn.query_row("select count(*) from documents",[],|r|r.get::<_,i64>(0)).unwrap(),1);
   drop(conn);let _=std::fs::remove_dir_all(dir);
