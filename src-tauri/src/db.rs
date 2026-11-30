@@ -164,6 +164,12 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (16)",[]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
     }
+    if current < 17 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(include_str!("../migrations/0017_dashboard_indexes.sql")).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (17)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -452,13 +458,16 @@ fn count_points(
 
 fn topic_trend_points(conn:&Connection,base:&str,monitor_key:&str,period_days:Option<i64>,trend_bucket:&str,categories:&[CountPoint])->Result<Vec<TopicTrendPoint>,String>{let mut result=Vec::new();for category in categories.iter().filter(|i|!i.label.eq_ignore_ascii_case("Без категории")).take(4){let sql=format!("SELECT {trend_bucket} AS bucket, COUNT(DISTINCT mi.id) AS count {base} AND d.published_at IS NOT NULL AND mi.category=?3 GROUP BY bucket ORDER BY bucket");let mut stmt=conn.prepare(&sql).map_err(|e|format!("Не удалось подготовить динамику темы: {e}"))?;let rows=stmt.query_map(params![monitor_key,period_days,category.label.as_str()],|row|Ok(TopicTrendPoint{bucket:row.get(0)?,category:category.label.clone(),count:row.get(1)?})).map_err(|e|format!("Не удалось рассчитать динамику темы: {e}"))?;result.extend(rows.collect::<Result<Vec<_>,_>>().map_err(|e|format!("Не удалось прочитать динамику темы: {e}"))?);}Ok(result)}
 fn person_breakdown(conn:&Connection,base:&str,monitor_key:&str,period_days:Option<i64>)->Result<Vec<CountPoint>,String>{
-    let entity_base=base.replacen(
-        " WHERE ",
-        " JOIN document_entities de ON de.document_id=d.id JOIN entities ent ON ent.id=de.entity_id WHERE ",
-        1,
-    );
+    // Filter/moderate the monitoring items once, before expanding their entities.
+    // Starting from every person repeats the full dashboard joins for each
+    // mention, which is particularly costly on a large operator archive.
     let sql=format!(
-        "SELECT ent.display_name AS label, COUNT(DISTINCT mi.id) AS count {entity_base} AND ent.entity_type='person' GROUP BY ent.normalized_name, ent.display_name HAVING COUNT(DISTINCT mi.id)>=2 ORDER BY count DESC, label LIMIT 8"
+        "WITH filtered_items AS MATERIALIZED (SELECT DISTINCT mi.id AS item_id, d.id AS document_id {base}) \
+         SELECT ent.display_name AS label, COUNT(DISTINCT fi.item_id) AS count \
+         FROM filtered_items fi CROSS JOIN document_entities de ON de.document_id=fi.document_id \
+         JOIN entities ent ON ent.id=de.entity_id WHERE ent.entity_type='person' \
+         GROUP BY ent.normalized_name, ent.display_name HAVING COUNT(DISTINCT fi.item_id)>=2 \
+         ORDER BY count DESC, label LIMIT 8"
     );
     count_points(conn,&sql,monitor_key,period_days)
 }
