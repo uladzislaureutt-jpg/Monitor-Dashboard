@@ -194,7 +194,7 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let mut v=package(&path,1,0,11);v["publications"][0]["publication"]["published_at"]=Value::Null;
  let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
- let conn=db::open_database(&path).unwrap();conn.execute_batch("ALTER TABLE world_publication_ledger DROP COLUMN first_observed_at; ALTER TABLE world_headline_translations DROP COLUMN revision; DELETE FROM schema_migrations WHERE version=15;").unwrap();drop(conn);
+ let conn=db::open_database(&path).unwrap();conn.execute_batch("ALTER TABLE world_publication_ledger DROP COLUMN first_observed_at; ALTER TABLE world_headline_translations DROP COLUMN revision; DELETE FROM schema_migrations WHERE version>=15;").unwrap();drop(conn);
  db::initialize_database(&path).unwrap();let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().find(|s|s.name=="Editor 0").unwrap().day,1);
  fs::remove_dir_all(dir).unwrap();
 }
