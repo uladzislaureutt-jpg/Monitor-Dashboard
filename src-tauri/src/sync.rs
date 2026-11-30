@@ -18,24 +18,6 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const STORAGE_FALLBACK_ID_BASE: u64 = 1_000_000_000_000;
 const RECENT_MISSING_GITHUB_RUN_WINDOW: i64 = 8;
 
-fn verified_artifact_key(base_url: &str, monitor_key: &str, artifact_id: u64) -> String {
-    format!("sync.verified-artifact.v1:{base_url}:{monitor_key}:{artifact_id}")
-}
-
-fn server_artifact_unchanged(
-    db_path: &Path, base_url: &str, monitor_key: &str, run_number: i64,
-    artifact_id: u64, existing_runs: &HashSet<i64>,
-) -> Result<bool, String> {
-    // GitHub artifact IDs are immutable. Private storage IDs can keep their ID
-    // after replacement, so their content must continue to be checked.
-    if artifact_id >= STORAGE_FALLBACK_ID_BASE || !existing_runs.contains(&run_number) {
-        return Ok(false);
-    }
-    let expected = format!("{APP_VERSION}:{run_number}");
-    Ok(db::get_app_setting(db_path, &verified_artifact_key(base_url, monitor_key, artifact_id))?
-        .as_deref() == Some(expected.as_str()))
-}
-
 /// Reconcile a bounded number of missed GitHub runs even if the operator has
 /// already imported a later run (e.g. #223 while #221–222 are still missing).
 /// Avoid downloading the entire historical archive on every synchronization.
@@ -386,6 +368,24 @@ fn world_sync_cache(db_path:&Path)->Result<serde_json::Value,String>{
         if let Some(hash)=body {texts.insert(uid,serde_json::Value::String(hash));}
     }
     Ok(serde_json::json!({"documents":documents,"full_texts":texts}))
+}
+
+fn verified_artifact_key(base_url: &str, monitor_key: &str, artifact_id: u64) -> String {
+    format!("sync.verified-artifact.v1:{base_url}:{monitor_key}:{artifact_id}")
+}
+
+fn server_artifact_unchanged(
+    db_path: &Path, base_url: &str, monitor_key: &str, run_number: i64,
+    artifact_id: u64, existing_runs: &HashSet<i64>,
+) -> Result<bool, String> {
+    // GitHub artifact IDs are immutable. Private storage IDs can keep their ID
+    // after replacement, so their content must continue to be checked.
+    if artifact_id >= STORAGE_FALLBACK_ID_BASE || !existing_runs.contains(&run_number) {
+        return Ok(false);
+    }
+    let expected = format!("{APP_VERSION}:{run_number}");
+    Ok(db::get_app_setting(db_path, &verified_artifact_key(base_url, monitor_key, artifact_id))?
+        .as_deref() == Some(expected.as_str()))
 }
 
 fn sync_server_github(
