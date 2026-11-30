@@ -1,3 +1,4 @@
+import {WorldBudgetPanel} from '../../src/components/WorldBudgetPanel';
 import {createRoot} from 'react-dom/client';
 import {WorldSourceCatalog} from '../../src/components/WorldSourceCatalog';
 import {WorldTrendsView} from '../../src/views/WorldTrendsView';
@@ -11,4 +12,4 @@ const params=new URLSearchParams(location.search);
 const picture=(id:number,source:string,asset:string)=>({...publication(id,source),previewImageUrl:params.has('broken')?'/tests/world-ui/unavailable-photo':'/tests/world-ui/photo.svg?asset='+asset});
 const data=params.has('photos')?{...dashboard,visuals:[picture(10,'BBC','one'),picture(11,'BBC','one'),picture(12,'BBC','two'),picture(13,'BBC','three'),picture(14,'Euronews','four'),picture(15,'Kyodo','five'),picture(16,'Al Jazeera','six'),{...picture(17,'Associated Press','seven'),previewImageUrl:'https://dims.apnews.com/default/?url=https%3A%2F%2Fassets.apnews.com%2Fthe-ap-default-image-2026.png'}]}:dashboard;
 installAppZoom();
-createRoot(document.getElementById('root')!).render(<I18nProvider><div className="app-shell with-world-trends"><header className="topbar">Monitor</header><div className="layout"><aside className="sidebar"><div>Navigation</div><div className="sidebar-spacer"/><div>Status</div></aside><main className="content">{params.has('catalog')?<WorldSourceCatalog/>:<WorldTrendsView data={data} loading={false} onOpenArchive={()=>{document.body.dataset.archive='world_trends'}} onSync={()=>{document.body.dataset.synced='true'}} syncBusy={false}/>}</main></div></div></I18nProvider>);
+createRoot(document.getElementById('root')!).render(<I18nProvider><div className="app-shell with-world-trends"><header className="topbar">Monitor</header><div className="layout"><aside className="sidebar"><div>Navigation</div><div className="sidebar-spacer"/><div>Status</div></aside><main className="content">{params.has('catalog')?<WorldSourceCatalog/>:params.has('budgets') ? <WorldBudgetPanel /> : <WorldTrendsView data={data} loading={false} onOpenArchive={()=>{document.body.dataset.archive='world_trends'}} onSync={()=>{document.body.dataset.synced='true'}} syncBusy={false}/>}</main></div></div></I18nProvider>);

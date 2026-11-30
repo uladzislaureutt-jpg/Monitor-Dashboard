@@ -3,6 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { monitors } from "./monitor-config.ts";
 import { filterLMonitorBundle } from "./l-monitor-bundle.ts";
 import { filterWorldBundle } from "./world-bundle.ts";
+import { loadWorldStatus } from "./world-status.ts";
 import {
   FALLBACK_BUCKET, FALLBACK_MAX_BYTES, FALLBACK_ID_BASE, fallbackArtifactId,
   fallbackRunFromId, fallbackPath, isValidFallbackName,
@@ -176,6 +177,7 @@ Deno.serve(async (req: Request) => {
 
   if (action === "list") {
     const byRun = new Map<number, any>();
+    let latestWorldReport:any=null;
     let githubError = "";
     let storageError = "";
     if (token) {
@@ -190,6 +192,7 @@ Deno.serve(async (req: Request) => {
           const pageArtifacts = Array.isArray(body?.artifacts) ? body.artifacts : [];
           for (const artifact of pageArtifacts) {
             if (artifact?.expired) continue;
+            if(monitorKey==='world_trends'&&/^world-trends-report-\d+$/.test(String(artifact?.name))&&(!latestWorldReport||Date.parse(artifact.created_at)>Date.parse(latestWorldReport.created_at)))latestWorldReport=artifact;
             if (cfg.firstCompleteArchiveAt && !(Date.parse(String(artifact?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt))) continue;
             const run = parseRun(String(artifact?.name ?? ""), cfg.prefix);
             if (run == null) continue;
@@ -233,7 +236,12 @@ Deno.serve(async (req: Request) => {
     }
     if (!byRun.size && storageError) return json({ error: "FALLBACK_LIST_FAILED" }, 502);
     const artifacts = [...byRun.values()].sort((a, b) => a.run_number - b.run_number);
+    let worldStatus:unknown=null;
+    if(monitorKey==='world_trends'&&latestWorldReport&&token){
+      try{worldStatus=await loadWorldStatus(cfg.repo,token,Number(latestWorldReport.id));}catch{ /* Optional runtime statistics never block publication delivery. */ }
+    }
     return json({ ok: true, monitor_key: monitorKey, artifacts,
+      ...(monitorKey==='world_trends'?{world_status:worldStatus}:{}),
       latest_remote_run: artifacts.length ? artifacts[artifacts.length - 1].run_number : null,
       github_degraded: Boolean(githubError), supabase_degraded: Boolean(storageError) });
   }
