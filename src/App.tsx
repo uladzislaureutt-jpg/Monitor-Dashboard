@@ -115,6 +115,8 @@ export default function App() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncUiStatus>({ kind: "none" });
   const syncBusyRef = useRef(false);
+  const syncLastChecked = useRef<Partial<Record<MonitorKey, number>>>({});
+  const syncClockOwner = useRef("");
   const searchRef = useRef<HTMLInputElement | null>(null);
   const activeMonitorRef = useRef<MonitorKey>("social_economic");
   const activePeriodRef = useRef<PeriodDays>(30);
@@ -186,6 +188,11 @@ export default function App() {
     try {
       const workroomConfig = loadWorkroomConfig();
       const result = await desktopApi.syncServerFor(syncKey, workroomConfig.url, workroomConfig.anonKey, access.session.accessToken);
+      if (syncKey === "world_trends" && !result.importedRuns.length) {
+        // A quota/status update is independent of new publications. Refresh
+        // the small budget panel without invalidating/rebuilding the overview.
+        window.dispatchEvent(new CustomEvent("monitor:status-updated", { detail: { monitorKey: syncKey } }));
+      }
       const latestImported = result.latestImportedRun ?? result.latestAvailableRun;
       const latestRemote = result.latestRemoteRun;
       const remoteIsSkippedDryRun = latestRemote != null && result.skippedDryRuns.includes(latestRemote);
@@ -341,9 +348,15 @@ export default function App() {
   const canSyncL = access.profile.isAdmin || access.monitors.some((m) => m.monitorKey === "lukashenko" && m.enabled);
   useEffect(() => {
     if (!access.session?.userId || !access.session.accessToken) return;
+    if (syncClockOwner.current !== access.session.userId) {
+      syncClockOwner.current = access.session.userId;
+      syncLastChecked.current = {};
+    }
     let stopped = false;
     let ticking = false;
-    const lastChecked: Partial<Record<MonitorKey, number>> = {};
+    // Keep deadlines across token refreshes, language changes and recreated
+    // callbacks instead of restarting every monitor's interval from zero.
+    const lastChecked = syncLastChecked.current;
     const poll = async () => {
       if (stopped || ticking || syncBusyRef.current) return;
       ticking = true;

@@ -10,7 +10,7 @@ export function WorldBudgetPanel({refreshToken=''}:{refreshToken?:string}){
  useEffect(()=>{let active=true;const load=()=>{void desktopApi.getSetting('world_trends.runtime_status.v1').then(raw=>{
   if(!active)return;if(!raw){setStatus(null);return;}const value=JSON.parse(raw);
   if(value?.version!==1||!Array.isArray(value.rows)||value.rows.length>20)throw Error('Некорректный отчёт лимитов');setStatus(value);setError('');
- }).catch(reason=>{if(active)setError(String(reason));});};load();window.addEventListener('monitor:data-updated',load);return()=>{active=false;window.removeEventListener('monitor:data-updated',load);};},[refreshToken]);
+ }).catch(reason=>{if(active)setError(String(reason));});};load();window.addEventListener('monitor:data-updated',load);window.addEventListener('monitor:status-updated',load);return()=>{active=false;window.removeEventListener('monitor:data-updated',load);window.removeEventListener('monitor:status-updated',load);};},[refreshToken]);
  const num=(value:number|null|undefined)=>typeof value==='number'&&Number.isFinite(value)?value.toLocaleString(formatLocale):'—';
  const at=(value:string|null|undefined)=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString(formatLocale,{timeZone:'Europe/Minsk',dateStyle:'short',timeStyle:'short'}):'—';
  const units:Record<string,string>={credits:'NCC',requests:be?'запытаў':'запросов',tokens:be?'токенаў':'токенов',neurons:be?'нейронаў':'нейронов',calls:be?'выклікаў':'вызовов'};

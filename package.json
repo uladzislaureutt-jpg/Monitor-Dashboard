@@ -1,7 +1,7 @@
 {
   "name": "monitor-dashboard",
   "private": true,
-  "version": "0.9.57",
+  "version": "0.9.58",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,7 @@
     "precheck": "node scripts/prepare-readability.mjs",
     "check": "tsc --noEmit",
     "test:event-period": "node --experimental-strip-types --test scripts/event-period.test.mjs",
-    "test:startup-cache": "node --experimental-strip-types --test scripts/startup-cache.test.mjs",
+    "test:startup-cache": "node --experimental-strip-types --test scripts/startup-cache.test.mjs scripts/overview-cache.test.mjs",
     "test:zoom-language": "node --experimental-strip-types --test scripts/zoom-editorial-language.test.mjs"
   },
   "dependencies": {

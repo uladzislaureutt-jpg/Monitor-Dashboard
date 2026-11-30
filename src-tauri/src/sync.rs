@@ -370,6 +370,24 @@ fn world_sync_cache(db_path:&Path)->Result<serde_json::Value,String>{
     Ok(serde_json::json!({"documents":documents,"full_texts":texts}))
 }
 
+fn verified_artifact_key(base_url: &str, monitor_key: &str, artifact_id: u64) -> String {
+    format!("sync.verified-artifact.v1:{base_url}:{monitor_key}:{artifact_id}")
+}
+
+fn server_artifact_unchanged(
+    db_path: &Path, base_url: &str, monitor_key: &str, run_number: i64,
+    artifact_id: u64, existing_runs: &HashSet<i64>,
+) -> Result<bool, String> {
+    // GitHub artifact IDs are immutable. Private storage IDs can keep their ID
+    // after replacement, so their content must continue to be checked.
+    if artifact_id >= STORAGE_FALLBACK_ID_BASE || !existing_runs.contains(&run_number) {
+        return Ok(false);
+    }
+    let expected = format!("{APP_VERSION}:{run_number}");
+    Ok(db::get_app_setting(db_path, &verified_artifact_key(base_url, monitor_key, artifact_id))?
+        .as_deref() == Some(expected.as_str()))
+}
+
 fn sync_server_github(
     db_path: &Path,
     base_url: &str,
@@ -429,6 +447,11 @@ fn sync_server_github(
         }
         if known_dry_artifacts.get(&run_number) == Some(&artifact.id) {
             skipped_dry_runs.push(run_number);
+            continue;
+        }
+
+        if server_artifact_unchanged(db_path, &base_url, monitor_key, run_number, artifact.id, &existing_runs)? {
+            already_present += 1;
             continue;
         }
 
@@ -510,6 +533,13 @@ fn sync_server_github(
         let _ = fs::remove_file(&temp_path);
         match outcome {
             Ok(Some(result)) => {
+                // Commit the marker only after a fully validated successful
+                // import/hash check. A new app version rechecks it once.
+                if artifact.id < STORAGE_FALLBACK_ID_BASE {
+                    db::set_app_setting(db_path,
+                        &verified_artifact_key(&base_url, monitor_key, artifact.id),
+                        &format!("{APP_VERSION}:{run_number}"))?;
+                }
                 db::clear_sync_status(db_path, monitor_key, run_number)?;
                 if result.status == "imported" || result.status == "replaced" {
                     imported_runs.push(run_number);
@@ -522,10 +552,10 @@ fn sync_server_github(
         }
     }
 
-    let latest_imported_run = db::list_runs(db_path, monitor_key)?
+    let latest_imported_run = db::sync_run_numbers(db_path, monitor_key)?
         .into_iter()
-        .filter(|run| run.monitor_key == monitor_key && run.dry_run != Some(true))
-        .filter_map(|run| run.run_number)
+        .filter(|(_, dry)| !dry)
+        .map(|(number, _)| number)
         .max();
 
     Ok(SyncResult {
@@ -545,6 +575,31 @@ fn sync_server_github(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_artifact_skips_download_only_for_the_same_endpoint_run_and_app_version() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("verified-sync-{}-{nonce}", std::process::id()));
+        let path = dir.join("db.sqlite");
+        db::initialize_database(&path).unwrap();
+        let runs = HashSet::from([17]);
+        let base = "https://project.supabase.co";
+        let key = verified_artifact_key(base, "world_trends", 123);
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 123, &runs).unwrap());
+        db::set_app_setting(&path, &key, &format!("{APP_VERSION}:17")).unwrap();
+        assert!(server_artifact_unchanged(&path, base, "world_trends", 17, 123, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 124, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "lukashenko", 17, 123, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, "https://other.supabase.co", "world_trends", 17, 123, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 18, 123, &HashSet::from([18])).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 123, &HashSet::new()).unwrap());
+        db::set_app_setting(&path, &key, "previous-version:17").unwrap();
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 123, &runs).unwrap());
+        let fallback = STORAGE_FALLBACK_ID_BASE + 17;
+        db::set_app_setting(&path, &verified_artifact_key(base, "world_trends", fallback), &format!("{APP_VERSION}:17")).unwrap();
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, fallback, &runs).unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     fn artifact(id: u64, name: &str) -> GitHubArtifact {
         GitHubArtifact {

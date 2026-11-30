@@ -123,17 +123,23 @@ fn import_dashboard_bundle(path: String, state: State<'_, AppState>) -> Result<I
 }
 
 #[tauri::command]
-fn get_dashboard_overview(
+async fn get_dashboard_overview(
     monitor_key: String,
     period_days: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<DashboardOverview, String> {
-    perf::measure(&state.db_path, "dashboard", &monitor_key, || db::dashboard_overview(&state.db_path, &monitor_key, period_days))
+    let path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        perf::measure(&path, "dashboard", &monitor_key, || db::dashboard_overview(&path, &monitor_key, period_days))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn get_world_trends_overview(period_days: i64, state: State<'_, AppState>) -> Result<crate::models::WorldTrendsOverview, String> {
-    perf::measure(&state.db_path, "world_trends", "world_trends", || db::world_trends_overview(&state.db_path, period_days))
+async fn get_world_trends_overview(period_days: i64, state: State<'_, AppState>) -> Result<crate::models::WorldTrendsOverview, String> {
+    let path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        perf::measure(&path, "world_trends", "world_trends", || db::world_trends_overview(&path, period_days))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[allow(clippy::too_many_arguments)]
