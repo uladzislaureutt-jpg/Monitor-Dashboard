@@ -376,11 +376,21 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
             )
         });
 
+    if parsed.manifest.monitor.key=="world_trends" {
+        if let Some(status)=parsed.run_metrics.get("budget_status"){crate::db::cache_world_status(&tx,status)?;}
+    }
     if let Some((run_id, old_hash)) = existing_run(&tx, monitor_id, &external_run_key)? {
         let mut needs_text_repair=false;
         let mut needs_translation_repair=false;
         let mut needs_history_repair=false;
+        let mut needs_lead_repair=false;
         if parsed.manifest.monitor.key=="world_trends" {
+            if let Some(leads)=parsed.run_metrics.get("lead_translations_ru").and_then(Value::as_object){
+                for (uid,row) in leads.iter().take(10000){
+                    let current:Option<String>=tx.query_row("SELECT lt.source_sha256 FROM world_lead_translations lt JOIN documents d ON d.id=lt.document_id WHERE d.document_uid=?1",[uid],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                    if current.as_deref()!=row.get("source_sha256").and_then(Value::as_str){needs_lead_repair=true;break;}
+                }
+            }
             if let Some(invalid)=parsed.run_metrics.get("invalidated_trend_snapshots").and_then(Value::as_array){
                 for row in invalid.iter().take(100){
                     if let (Some(number),Some(trend))=(row.get("run_number").and_then(Value::as_i64),row.get("trend_id").and_then(Value::as_str)){
@@ -401,7 +411,7 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
                 if stored.as_deref()!=text.text_sha256.as_deref(){needs_text_repair=true;break;}
             }
         }
-        if old_hash == parsed.bundle_sha256 && !needs_text_repair && !needs_translation_repair && !needs_history_repair {
+        if old_hash == parsed.bundle_sha256 && !needs_text_repair && !needs_translation_repair && !needs_history_repair && !needs_lead_repair {
             write_import_log(
                 &tx,
                 Some(run_id),
@@ -461,6 +471,9 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
                 }
             }
         }
+    }
+    if parsed.manifest.monitor.key=="world_trends" {
+        ingest_world_leads(&tx,&parsed,&document_ids)?;
     }
     if parsed.manifest.files.full_texts.is_some() {
         ingest_full_texts(&tx, &parsed.full_texts, &document_ids)?;
@@ -564,6 +577,25 @@ fn upsert_run(
     .map_err(|e| format!("Не удалось найти run после записи: {e}"))
 }
 
+fn ingest_world_leads(tx:&Transaction<'_>,parsed:&ParsedBundle,documents:&HashMap<String,i64>)->Result<(),String>{
+    if let Some(rows)=parsed.run_metrics.get("lead_translations_ru").and_then(Value::as_object){
+        if rows.len()>10000{return Err("WORLD_LEAD_LIMIT".into());}
+        for (uid,row) in rows {
+            let publication=parsed.publications.iter().find(|p|&p.document_id==uid).ok_or("WORLD_LEAD_DOCUMENT")?;
+            let original=str_field(row,"original").ok_or("WORLD_LEAD_ORIGINAL")?;
+            let ru=str_field(row,"translated").ok_or("WORLD_LEAD_TRANSLATED")?;
+            let hash=str_field(row,"source_sha256").ok_or("WORLD_LEAD_HASH")?;
+            let revision=row.get("revision").and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).ok_or("WORLD_LEAD_REVISION")?;
+            if publication.publication.excerpt.as_deref()!=Some(original)||ru.chars().count()>5000||!ru.chars().any(|c|matches!(c,'А'..='я'|'Ё'|'ё')) {return Err("WORLD_LEAD_SOURCE_MISMATCH".into());}
+            let expected=hex::encode(Sha256::digest(format!("{}\0{}",publication.publication.title,original).as_bytes()));
+            if expected!=hash{return Err("WORLD_LEAD_HASH_MISMATCH".into());}
+            let doc=*documents.get(uid).ok_or("WORLD_LEAD_MAPPING")?;
+            tx.execute("INSERT INTO world_lead_translations(document_id,original_title,original,translated,source_sha256,revision) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(document_id) DO UPDATE SET original_title=excluded.original_title,original=excluded.original,translated=excluded.translated,source_sha256=excluded.source_sha256,revision=excluded.revision WHERE excluded.revision>=world_lead_translations.revision",params![doc,publication.publication.title,original,ru,hash,revision]).map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&HashMap<String,i64>)->Result<(),String>{
     // Seed every historical participant before deleting any raw-feed cards.
     tx.execute_batch(r#"
@@ -656,7 +688,7 @@ fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&
         DELETE FROM documents WHERE id IN (SELECT id FROM world_cleanup_documents) AND NOT EXISTS(SELECT 1 FROM monitor_items mi WHERE mi.document_id=documents.id);
         DELETE FROM events WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND NOT EXISTS(SELECT 1 FROM event_items ei WHERE ei.event_id=events.id);
         DELETE FROM world_headline_translations WHERE NOT EXISTS(SELECT 1 FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' AND d.title=world_headline_translations.original);
-        UPDATE runs SET run_metrics_json=json_remove(run_metrics_json,'$.headline_translations_ru','$.headline_translation_revisions','$.selected_membership','$.published_trend_history','$.cached_publications')
+        UPDATE runs SET run_metrics_json=json_remove(run_metrics_json,'$.headline_translations_ru','$.headline_translation_revisions','$.lead_translations_ru','$.selected_membership','$.published_trend_history','$.cached_publications')
           WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND json_valid(run_metrics_json);
         DELETE FROM world_cleanup_documents;
     "#).map_err(|e|format!("WORLD_ARCHIVE_CLEANUP: {e}"))?;

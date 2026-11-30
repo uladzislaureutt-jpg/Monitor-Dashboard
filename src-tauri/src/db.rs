@@ -158,6 +158,22 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (15)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
+    if current < 16 {
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        tx.execute_batch(include_str!("../migrations/0016_world_lead_translations.sql")).map_err(|e|e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (16)",[]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn cache_world_status(conn:&Connection,value:&serde_json::Value)->Result<(),String>{
+    if value.get("version").and_then(serde_json::Value::as_i64)!=Some(1)
+        || value.get("monitor_key").and_then(serde_json::Value::as_str)!=Some("world_trends")
+        || value.get("rows").and_then(serde_json::Value::as_array).is_none_or(|v|v.len()>20) {return Ok(());}
+    let raw=serde_json::to_string(value).map_err(|e|e.to_string())?;
+    if raw.len()>65536{return Ok(());}
+    conn.execute("INSERT INTO app_settings(key,value) VALUES('world_trends.runtime_status.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE datetime(json_extract(excluded.value,'$.checked_at'))>=COALESCE(datetime(json_extract(CASE WHEN json_valid(app_settings.value) THEN app_settings.value ELSE '{}' END,'$.checked_at')),'1970-01-01')",[raw]).map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -401,7 +417,7 @@ fn publication_select() -> String {
             e.event_locality,
             e.event_object,
             e.event_problem,
-            d.excerpt,
+            CASE WHEN m.monitor_key='world_trends' THEN COALESCE((SELECT translated FROM world_lead_translations lt WHERE lt.document_id=d.id AND lt.original_title=d.title AND lt.original=d.excerpt),d.excerpt) ELSE d.excerpt END,
             mi.official_response,
             mi.score,
             d.preview_image_url,
@@ -928,6 +944,7 @@ pub fn list_publications(
              d.title LIKE '%' || ?3 || '%' OR
              (m.monitor_key='world_trends' AND EXISTS(SELECT 1 FROM world_headline_translations ht WHERE ht.original=d.title AND ht.translated LIKE '%' || ?3 || '%')) OR
              COALESCE(d.excerpt,'') LIKE '%' || ?3 || '%' OR
+             (m.monitor_key='world_trends' AND EXISTS(SELECT 1 FROM world_lead_translations lt WHERE lt.document_id=d.id AND lt.original_title=d.title AND lt.original=d.excerpt AND lt.translated LIKE '%' || ?3 || '%')) OR
              COALESCE(s.canonical_name,'') LIKE '%' || ?3 || '%' OR
              COALESCE(mi.category,'') LIKE '%' || ?3 || '%' OR
              COALESCE(mi.subcategory,'') LIKE '%' || ?3 || '%' OR

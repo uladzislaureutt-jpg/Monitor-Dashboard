@@ -2,6 +2,7 @@ use std::{fs,io::Write,path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
 use monitor_importer_checks::{db,importer};
 use serde_json::{json,Value};
 use zip::{ZipWriter,write::SimpleFileOptions};
+use sha2::{Digest,Sha256};
 static NEXT:AtomicU64=AtomicU64::new(0);
 fn temp()->PathBuf{let p=std::env::temp_dir().join(format!("world-trends-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::SeqCst)));fs::create_dir_all(&p).unwrap();p}
 fn package(db_path:&std::path::Path,run:i64,days:i64,catalog_size:usize)->Value{
@@ -23,6 +24,29 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
   z.write_all(rows.iter().map(|v|v.to_string()+"\n").collect::<String>().as_bytes()).unwrap();
  }
  z.finish().unwrap();p
+}
+
+#[test]fn translated_lead_is_displayed_and_searchable_while_original_and_reimport_are_preserved(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut v=package(&path,1,0,11);let original="The vote allows exports to 36 countries.";v["publications"][0]["publication"]["excerpt"]=json!(original);
+ let hash=hex::encode(Sha256::digest(format!("Actual publication 0\0{original}").as_bytes()));
+ v["run_metrics"]["lead_translations_ru"]=json!({"wt-doc:a0-0":{"original":original,"translated":"Голосование разрешает экспорт в 36 стран.","revision":1,"source_sha256":hash}});
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ let page=db::list_publications(&path,"world_trends","Голосование",None,"","","",&[],"newest",30,0).unwrap();assert_eq!(page.total,1);assert_eq!(page.items[0].excerpt.as_deref(),Some("Голосование разрешает экспорт в 36 стран."));
+ let conn=db::open_database(&path).unwrap();assert_eq!(conn.query_row("SELECT excerpt FROM documents WHERE document_uid='wt-doc:a0-0'",[],|r|r.get::<_,String>(0)).unwrap(),original);
+ conn.execute("DELETE FROM world_lead_translations",[]).unwrap();drop(conn);
+ assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"replaced");assert_eq!(importer::import_bundle(&path,&zip).unwrap().status,"already_imported");
+ v["manifest"]["run"]["run_number"]=json!(2);v["manifest"]["run"]["github_run_id"]=json!("2");v["publications"][0]["publication"]["excerpt"]=json!("An updated original lead.");v["run_metrics"]["lead_translations_ru"]=json!({});
+ let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
+ assert_eq!(db::world_trends_overview(&path,1).unwrap().trends[0].publications.iter().find(|p|p.document_uid=="wt-doc:a0-0").unwrap().excerpt.as_deref(),Some("An updated original lead."));
+ fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]fn budget_status_cache_never_rolls_back_when_an_old_package_is_imported(){
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let conn=db::open_database(&path).unwrap();let value=json!({"version":1,"monitor_key":"world_trends","checked_at":"2026-11-30T09:00:00Z","rows":[{"key":"groq","day_remaining":88000}]});
+ db::cache_world_status(&conn,&value).unwrap();let mut older=value.clone();older["checked_at"]=json!("2026-11-29T09:00:00Z");older["rows"][0]["day_remaining"]=json!(0);db::cache_world_status(&conn,&older).unwrap();drop(conn);
+ let cached:Value=serde_json::from_str(&db::get_app_setting(&path,"world_trends.runtime_status.v1").unwrap().unwrap()).unwrap();assert_eq!(cached["rows"][0]["day_remaining"],88000);fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]fn selected_policy_cleans_raw_cards_but_keeps_operator_work(){
@@ -170,7 +194,7 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let mut v=package(&path,1,0,11);v["publications"][0]["publication"]["published_at"]=Value::Null;
  let zip=zip_bundle(&dir,&v);importer::import_bundle(&path,&zip).unwrap();
- let conn=db::open_database(&path).unwrap();conn.execute_batch("ALTER TABLE world_publication_ledger DROP COLUMN first_observed_at; ALTER TABLE world_headline_translations DROP COLUMN revision; DELETE FROM schema_migrations WHERE version=15;").unwrap();drop(conn);
+ let conn=db::open_database(&path).unwrap();conn.execute_batch("ALTER TABLE world_publication_ledger DROP COLUMN first_observed_at; ALTER TABLE world_headline_translations DROP COLUMN revision; DELETE FROM schema_migrations WHERE version>=15;").unwrap();drop(conn);
  db::initialize_database(&path).unwrap();let view=db::world_trends_overview(&path,1).unwrap();assert_eq!(view.sources.iter().find(|s|s.name=="Editor 0").unwrap().day,1);
  fs::remove_dir_all(dir).unwrap();
 }

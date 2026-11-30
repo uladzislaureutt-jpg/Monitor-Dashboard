@@ -303,6 +303,8 @@ pub fn sync_github(db_path: &Path, repository: &str, token: &str, monitor_key: &
 struct ServerArtifactList {
     artifacts: Vec<ServerArtifact>,
     latest_remote_run: Option<i64>,
+    #[serde(default)]
+    world_status: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -394,6 +396,9 @@ fn sync_server_github(
         serde_json::json!({ "action": "list", "monitor_key": monitor_key, "app_version": APP_VERSION }),
     )?;
 
+    if monitor_key=="world_trends" {
+        if let Some(status)=&payload.world_status {let conn=db::open_database(db_path)?;db::cache_world_status(&conn,status)?;}
+    }
     let mut artifacts: Vec<(i64, ServerArtifact)> = payload.artifacts.into_iter()
         .filter(|artifact| artifact_run_number(&artifact.name, prefix) == Some(artifact.run_number))
         .map(|artifact| (artifact.run_number, artifact))

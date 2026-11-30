@@ -5,6 +5,7 @@ import { useMonitorAccess } from "../access";
 import { LNewsAssistant } from "../components/LNewsAssistant";
 import { desktopApi } from "../api";
 import { WorldSourceCatalog } from "../components/WorldSourceCatalog";
+import { WorldBudgetPanel } from "../components/WorldBudgetPanel";
 import { AdminNotebook } from "../components/AdminNotebook";
 import { adminAccessAction, getAdminSnapshot, loadWorkroomConfig, publishDashboardFallback } from "../workroom";
 
@@ -160,6 +161,7 @@ export function DataView({
       })}</div>
     </section>}
     <section className="hero data-hero"><div><div className="eyebrow">{t("data.eyebrow")}</div><h2>{t("data.title")}</h2><p>{t("data.subtitle")}</p></div><button className="import-button" onClick={onImport} disabled={busy}>{busy ? t("data.importing") : t("data.import")}</button></section>
+    {monitorKey === "world_trends" && <WorldBudgetPanel refreshToken={`${syncBusy}:${latest?.id??''}`} />}
     {monitorKey === "social_economic" && access.profile.isAdmin && <section className="panel">
       <div className="panel-head"><div><h3>{be ? "Рэзервовая дастаўка праз Supabase" : "Резервная доставка через Supabase"}</h3>
         <p>{be ? "Калі GitHub Actions не сабраў бандл, апублікуйце правераны ZIP у прыватнае сховішча для аўтаматычнай сінхранізацыі карыстальнікаў."
