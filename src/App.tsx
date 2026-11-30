@@ -188,6 +188,11 @@ export default function App() {
     try {
       const workroomConfig = loadWorkroomConfig();
       const result = await desktopApi.syncServerFor(syncKey, workroomConfig.url, workroomConfig.anonKey, access.session.accessToken);
+      if (syncKey === "world_trends" && !result.importedRuns.length) {
+        // A quota/status update is independent of new publications. Refresh
+        // the small budget panel without invalidating/rebuilding the overview.
+        window.dispatchEvent(new CustomEvent("monitor:status-updated", { detail: { monitorKey: syncKey } }));
+      }
       const latestImported = result.latestImportedRun ?? result.latestAvailableRun;
       const latestRemote = result.latestRemoteRun;
       const remoteIsSkippedDryRun = latestRemote != null && result.skippedDryRuns.includes(latestRemote);
