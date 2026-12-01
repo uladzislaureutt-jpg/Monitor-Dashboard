@@ -56,6 +56,9 @@ jobs:
       - name: Test desktop zoom and translation-preserving Exact
         run: npm run test:zoom-language
 
+      - name: Test source grouping in L-Monitor stories
+        run: npm run test:story-newsrooms
+
       - name: Prepare pinned yt-dlp
         shell: pwsh
         run: |
