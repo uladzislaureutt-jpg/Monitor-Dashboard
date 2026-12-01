@@ -614,6 +614,7 @@ fn l_monitor_stories(
         SELECT e.id,
                COALESCE(NULLIF(TRIM(e.event_object),''), MIN(d.title)) AS story_title,
                COUNT(DISTINCT mi.id) AS publication_count,
+               COUNT(DISTINCT d.source_id) AS newsroom_count,
                MAX(COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at))) AS latest_at
         FROM events e
         JOIN event_items ei ON ei.event_id=e.id AND ei.relation='primary'
@@ -625,7 +626,7 @@ fn l_monitor_stories(
           AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)
         GROUP BY e.id
         HAVING COUNT(DISTINCT mi.id) > 1
-        ORDER BY publication_count DESC, latest_at DESC
+        ORDER BY newsroom_count DESC, publication_count DESC, latest_at DESC
         LIMIT 18
     "#);
     let mut story_stmt = conn.prepare(&story_sql)
@@ -719,7 +720,16 @@ fn l_monitor_stories(
         let more_than_one_source = story.publications.iter().any(|item| item.source != story.representative.source);
         (index < existing_count || more_than_one_source).then_some(story)
     }).collect();
-    stories.sort_by_key(|story| std::cmp::Reverse(story.publications.len()));
+    // One newsroom issuing many dispatches must not outrank several independent outlets.
+    let distinct_newsrooms = |story: &StorySummary| {
+        story.publications.iter()
+            .map(|item| item.source.trim().to_lowercase())
+            .collect::<HashSet<_>>().len()
+    };
+    stories.sort_by(|a, b| {
+        distinct_newsrooms(b).cmp(&distinct_newsrooms(a))
+            .then_with(|| b.publications.len().cmp(&a.publications.len()))
+    });
     stories.truncate(6);
     Ok(stories)
 }
