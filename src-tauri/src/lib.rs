@@ -1,6 +1,7 @@
 mod db;
 mod fulltext;
 mod importer;
+mod operator_seed;
 mod identity;
 mod models;
 mod perf;
@@ -712,6 +713,8 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             let db_path = app_data_dir.join("monitor-dashboard.sqlite3");
             db::initialize_database(&db_path).map_err(std::io::Error::other)?;
+            let seed_path = app.path().resolve(operator_seed::RESOURCE_PATH, tauri::path::BaseDirectory::Resource)?;
+            operator_seed::import_if_needed(&db_path, &seed_path).map_err(std::io::Error::other)?;
             app.manage(AppState { db_path });
             Ok(())
         })
