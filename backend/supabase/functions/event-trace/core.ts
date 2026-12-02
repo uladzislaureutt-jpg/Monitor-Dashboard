@@ -1,3 +1,4 @@
+import type { ReportedClaim } from "./safety.ts";
 import type { TransportStatus } from "./transport.ts";
 import { load } from "npm:cheerio@1.0.0-rc.12";
 import ipaddr from "npm:ipaddr.js@2.2.0";
@@ -46,6 +47,8 @@ export type TraceResult = {
   };
   warnings: string[];
   summary: string | null;
+  evidenceVersion?: 2;
+  reportedClaims?: ReportedClaim[];
   observations?: Array<{ sourceId: string; excerpt: string; kind: "statement" | "detail" | "disputed" }>;
   checkedAt?: string;
 };
@@ -363,5 +366,5 @@ export function timeline(pages: Page[], resolved: Map<string, string>, window: W
     });
     return { ...page, id, outsideWindow: outsideWindow(page.published), citations };
   });
-  return { entries, earliestId: entries.find((entry) => entry.published && !entry.outsideWindow)?.id ?? null, citedSourceIds: [...cited] };
+  return { entries, earliestId: entries.find((entry) => entry.published && entry.access !== "metadata" && !entry.outsideWindow)?.id ?? null, citedSourceIds: [...cited] };
 }
