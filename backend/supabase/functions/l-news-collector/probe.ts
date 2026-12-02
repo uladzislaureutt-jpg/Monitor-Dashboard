@@ -1,7 +1,25 @@
-import {QUERY,VERSION} from './core.ts';
-import {Job,Runtime,must,newscatcherSubscription,perigonLimits,reserve} from './providers.ts';
+import {QUERY,VERSION,Source,Candidate,sourceFor} from './core.ts';
+import {Job,Runtime,Run,must,newscatcherSubscription,perigonLimits,reserve,readPages,searchPerigon} from './providers.ts';
+import {perigonCatalog} from './perigon-scope.ts';
 
 export async function probe(rt:Runtime,job:Job){
+ if(job.payload.catalog_scope){
+  const sources=await readPages<Source>(rt.db.from('l_news_sources').select('*').eq('enabled',true).order('country').order('domain'));
+  const to=job.payload.to_at??new Date().toISOString(),from=job.payload.from_at??new Date(Date.parse(to)-26*3600000).toISOString();
+  if(!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||Date.parse(from)>=Date.parse(to)||Date.parse(to)-Date.parse(from)>72*3600000)throw new Error('invalid_probe_window');
+  const run={id:null,from_at:from,to_at:to,settings:{countries:[...new Set(sources.map(s=>s.country))],perigon_per_run:1,perigon_reserve:10},assistant_id:1,number:1} as unknown as Run;
+  const before=await perigonLimits(rt),catalog=await perigonCatalog(rt,run,sources),quota=catalog.management_calls?await perigonLimits(rt):before;
+  const plan=catalog.plans[0];
+  const found=plan?await searchPerigon(rt,{...job,payload:{...plan,catalog_probe:true,quota:{...quota,maxPageSize:5}}},run):null;
+  const after=await perigonLimits(rt);
+  return {version:VERSION,diagnostic:'catalog_scope_only',catalog_sources:catalog.domains,groups:catalog.plans.length,
+   mode:plan?.source_group?'sourceGroup':'source',management_calls:catalog.management_calls,warnings:catalog.warnings,
+   total_hits:found?.total??null,returned:found?.candidates?.length??0,capped:found?.capped??false,
+   outside_catalog:found?.candidates?.filter((c:Candidate)=>!sourceFor(c.url,sources)).length??0,
+   samples:found?.candidates?.map((c:Candidate)=>({domain:c.domain,title:c.title})),
+   requests_used_before:before.requestsUsed,requests_used_after:after.requestsUsed,
+   measured_billable_delta:Number(after.requestsUsed)-Number(before.requestsUsed),cards_enqueued:0};
+ }
  const result:any={version:VERSION,configured:{perigon:!!rt.perigonKey,newscatcher:!!rt.newscatcherKey}};
  if(rt.perigonKey&&!job.payload.skip_perigon){
   const before:any=await perigonLimits(rt);result.perigon={before,pages:[]};

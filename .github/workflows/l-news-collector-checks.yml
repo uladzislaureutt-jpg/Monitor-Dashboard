@@ -1,0 +1,27 @@
+name: L-Monitor assistant collector contracts
+on:
+  push:
+    branches: ['feature/yesterdays-express']
+    paths: ['backend/supabase/functions/l-news-collector/**', 'tests/fixtures/perigon-catalog-20261202.json', '.github/workflows/l-news-collector-checks.yml']
+  pull_request:
+    paths: ['backend/supabase/functions/l-news-collector/**', 'tests/fixtures/perigon-catalog-20261202.json', '.github/workflows/l-news-collector-checks.yml']
+permissions:
+  contents: read
+jobs:
+  collector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+      - name: Isolated server contracts, without frontend dependencies or API secrets
+        shell: bash
+        run: |
+          WT_TEST_ROOT="$RUNNER_TEMP/l-news-contracts"
+          mkdir -p "$WT_TEST_ROOT/backend/supabase/functions" "$WT_TEST_ROOT/tests/fixtures"
+          cp -R backend/supabase/functions/l-news-collector "$WT_TEST_ROOT/backend/supabase/functions/"
+          cp tests/fixtures/perigon-catalog-20261202.json "$WT_TEST_ROOT/tests/fixtures/"
+          cd "$WT_TEST_ROOT"
+          deno test --no-config --node-modules-dir=auto --allow-net --allow-env backend/supabase/functions/l-news-collector

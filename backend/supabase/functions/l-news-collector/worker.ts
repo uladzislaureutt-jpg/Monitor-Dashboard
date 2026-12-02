@@ -1,5 +1,5 @@
 import {newsdataQueries,probeNewsdata,searchNewsdata} from './newsdata.ts';
-import {Candidate,Source,batches,buildCard,contentLevel,containsName,domainOf,publisherArticleKey,publisherCopyKey,relevant,samePublisherHeadlineKey,sha,sourceFor,urlKey,validDate} from './core.ts';
+import {Candidate,Source,batches,buildCard,contentLevel,containsName,domainOf,perigonBudget,publisherArticleKey,publisherCopyKey,relevant,samePublisherHeadlineKey,sha,sourceFor,urlKey,validDate} from './core.ts';
 import {Job,Run,Runtime,must,newscatcherSubscription,perigonLimits,readPages,searchNewscatcher,searchPerigon} from './providers.ts';
 import {searchGdelt} from './gdelt.ts';
 import {recoverArticle} from './extraction.ts';
@@ -7,6 +7,7 @@ import {translateCard} from './translation.ts';
 import {indexGithub} from './github.ts';
 import {assistantId,cloroCountries,currentsPlans,probeAssistant2,submitCloro,pollCloro,searchCurrents} from './assistant2.ts';
 import {thenewsPlans,searchTheNews,continueDiscovery,discoveryJobKey,thenewsSplitPlans} from './discovery.ts';
+import {perigonCatalog,budgetedCatalogPlans} from './perigon-scope.ts';
 
 export async function enqueue(rt:Runtime,run:string|null,kind:string,payload:any,key:string,available?:string){
  const result=await rt.db.from('l_news_jobs').upsert({run_id:run,kind,payload,dedupe_key:key,...(available?{available_at:available}:{})},{onConflict:'dedupe_key',ignoreDuplicates:true});must(result);
@@ -18,9 +19,6 @@ async function setup(rt:Runtime,job:Job,run:Run){
  const warnings:string[]=[];
  const second=assistantId(run)===2;
  const sources=(await sourcesFor(rt)).filter(source=>run.settings.countries.includes(source.country));
- const disabled=await readPages<{domain:string}>(rt.db.from('l_news_sources').select('domain').eq('enabled',false).order('domain'));
- const scope={source_domains:run.settings.country_scope?sources.map(source=>source.domain):[],
-  excluded_domains:disabled.map(source=>source.domain)};
  try{warnings.push(...(await indexGithub(rt)).warnings);}catch{warnings.push('GitHub-индекс временно недоступен; повторы дополнительно объединяются в приложении');}
  if(assistantId(run)===3){
   if(rt.secret('NEWSDATA_API_KEY'))for(const [query_index] of newsdataQueries().entries())await enqueue(rt,run.id,'newsdata',{query_index,page:1},run.id+':newsdata:'+query_index+':root');else warnings.push('NewsData: ключ отсутствует');
@@ -28,9 +26,14 @@ async function setup(rt:Runtime,job:Job,run:Run){
  }
  const secondQuota=second?await probeAssistant2(rt):null;
  if(secondQuota)warnings.push(...secondQuota.warnings);
- if(!second&&rt.perigonKey){try{const quota=await perigonLimits(rt);await enqueue(rt,run.id,'perigon',{page:0,quota,layer:'name',...scope},run.id+':perigon:name:0');
-  // The optional role query fits in the same four-request daily allowance.
-  await enqueue(rt,run.id,'perigon',{page:0,quota,layer:'role',...scope},run.id+':perigon:role:0');}catch{warnings.push('Perigon: не удалось подтвердить доступную квоту');}}
+ if(!second&&rt.perigonKey){try{
+  let quota=await perigonLimits(rt);const catalog=await perigonCatalog(rt,run,sources);warnings.push(...catalog.warnings);
+  if(catalog.management_calls)quota=await perigonLimits(rt);
+  const limit=perigonBudget(quota,run.settings.perigon_per_run,run.settings.perigon_reserve);
+  const plans=budgetedCatalogPlans(catalog.plans,limit,Number(run.assistant_number??run.number));
+  if(plans.length<catalog.plans.length)warnings.push('Perigon: бюджет позволяет проверить '+plans.length+' из '+catalog.plans.length+' групп каталога; остальные группы участвуют в ротации.');
+  for(const plan of plans)await enqueue(rt,run.id,'perigon',{...plan,quota},run.id+':perigon:'+plan.partition+':0');
+ }catch{warnings.push('Perigon: не удалось подготовить поиск по разрешённому каталогу');}}
  else if(!second)warnings.push('Perigon: ключ отсутствует');
  if((!second||run.settings.newscatcher_enabled)&&rt.newscatcherKey){try{const account=secondQuota?.newscatcher||await newscatcherSubscription(rt);
   const pageSize=Math.min(100,Number((account.subscription as any).articles?.max_articles_per_page)||100);
@@ -245,11 +248,12 @@ export async function workOne(rt:Runtime,job:Job){
   }
   if(extend&&job.kind==='newsdata'){const cursor=found.next_cursor;await enqueue(rt,run.id,'newsdata',{...job.payload,cursor,page:Number(found.page)+1},run.id+':newsdata:'+job.payload.query_index+':'+cursor);extend=false;}
   if(extend){const next=Number(found.page)+1,plan={...job.payload,page:next,quota:found.quota||job.payload.quota};
-   const key=job.kind==='currents'||job.kind==='thenews'?discoveryJobKey(run.id,job.kind,plan):run.id+':'+job.kind+':'+(job.payload.layer??job.payload.group)+':'+next;
+   const key=job.kind==='currents'||job.kind==='thenews'?discoveryJobKey(run.id,job.kind,plan):run.id+':'+job.kind+':'+(job.payload.partition??job.payload.layer??job.payload.group)+':'+next;
    await enqueue(rt,run.id,job.kind,plan,key);
   }
   if(found.split){const middle=new Date(Math.floor((Date.parse(found.from)+Date.parse(found.to))/2)).toISOString();for(const [from,to] of [[found.from,middle],[middle,found.to]])await enqueue(rt,run.id,'gdelt',{from,to},run.id+':gdelt:'+from+':'+to);}
-  const discovery=['currents','thenews'].includes(job.kind)?{page:found.page,...(job.kind==='currents'?{language:job.payload.language,type:found.type,variant:found.variant}:{total_hits:found.total_hits,partition:job.payload.partition??null,split})}:{};
+  const discovery=job.kind==='perigon'?{page:found.page,total_hits:found.total,catalog_only:true,source_domains:job.payload.source_domains.length,partition:job.payload.partition}:
+   ['currents','thenews'].includes(job.kind)?{page:found.page,...(job.kind==='currents'?{language:job.payload.language,type:found.type,variant:found.variant}:{total_hits:found.total_hits,partition:job.payload.partition??null,split})}:{};
   return found.warnings?.length?{...result,...discovery,warnings:found.warnings}:{...result,...discovery};
  }
  throw new Error('unknown_job_kind');

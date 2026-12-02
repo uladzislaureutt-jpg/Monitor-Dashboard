@@ -1,4 +1,5 @@
-import {Candidate,QUERY,ROLE_QUERY,clean,domainOf,perigonBudget} from './core.ts';
+import {Candidate,QUERY,clean,domainOf,perigonBudget} from './core.ts';
+import {perigonURL} from './perigon-scope.ts';
 export type Runtime={db:any;secret:(...keys:string[])=>string;perigonKey:string;newscatcherKey:string};
 export type Run={id:string;from_at:string;to_at:string;settings:any;warnings:any[];counters:any;status:string;number:number;assistant_id?:number;assistant_number?:number};
 export type Job={id:number;run_id:string|null;kind:string;payload:any;attempts:number};
@@ -40,7 +41,7 @@ export async function reserve(rt:Runtime,job:Job,run:Run|null,provider:string,en
  return must(await rt.db.rpc('l_news_reserve_call',{p_run:run?.id||null,p_job:job.id,p_provider:provider,p_endpoint:endpoint,p_page:page,p_run_limit:runLimit,p_month_limit:monthLimit}));
 }
 export async function apiRequest(rt:Runtime,job:Job,run:Run,provider:string,url:string,options:RequestInit,page:number,limit:number,credits:number){
- const id=await reserve(rt,job,run,provider,provider==='newscatcher'?'articles':'articles_all',page,limit,provider==='perigon'?150:1800);
+ const id=await reserve(rt,job,run,provider,provider==='newscatcher'?'articles':job.payload.catalog_probe?'articles_scope_probe':'articles_all',page,limit,provider==='perigon'?150:1800);
  if(!id)return {capped:true,data:null,status:0};
  // All concurrent workers share a database-backed start-time slot. Provider
  // permits one request/second; 1250 ms gives margin for clock jitter.
@@ -53,7 +54,9 @@ export async function apiRequest(rt:Runtime,job:Job,run:Run,provider:string,url:
  try{const response=await fetch(url,{...options,signal:AbortSignal.timeout(30000)});status=response.status;data=await response.json().catch(()=>({}));}
  catch{data={error:'transport_or_timeout'};}
  const returned=(data?.articles||data?.results||[]).length;
- must(await rt.db.from('l_news_usage').update({status,result_count:returned,credits:status===200||(run.assistant_id===2&&status===0)?credits:0,elapsed_ms:Date.now()-started,details:{attempt:job.attempts,assistant_id:run.assistant_id??1,total_hits:data?.total_hits??data?.numResults??null,...(provider==='newscatcher'?{rate_wait_ms}:{})}}).eq('id',id));
+ must(await rt.db.from('l_news_usage').update({status,result_count:returned,credits:status===200||(run.assistant_id===2&&status===0)?credits:0,elapsed_ms:Date.now()-started,details:{attempt:job.attempts,assistant_id:run.assistant_id??1,total_hits:data?.total_hits??data?.numResults??null,
+  ...(provider==='perigon'?{catalog_only:true,source_domains:job.payload.source_domains?.length??0,partition:job.payload.partition??null,filter:job.payload.source_group?'sourceGroup':'source'}:{}),
+  ...(provider==='newscatcher'?{rate_wait_ms}:{})}}).eq('id',id));
  return {capped:false,data,status};
 }
 export async function searchPerigon(rt:Runtime,job:Job,run:Run){
@@ -66,16 +69,8 @@ export async function searchPerigon(rt:Runtime,job:Job,run:Run){
   capped:false,candidates:[] as Candidate[],next:false,
   warnings:['Perigon: достигнут предел выдачи — '+providerPageCap+' результатов на одно поисковое направление. Разовый лимит API не исчерпан.']
  };
- const q=new URLSearchParams({q:job.payload.layer==='role'?ROLE_QUERY:QUERY,searchTranslation:'true',from:run.from_at,to:run.to_at,sortBy:'date',showReprints:'true',page:String(page),size:String(size)});
- const sources:string[]=job.payload.source_domains??[];
- const exclusions:string[]=job.payload.excluded_domains??[];
- if(sources.length&&sources.length<=100){
-  for(const domain of sources){q.append('source',domain);if(domain==='24tv.ua')q.append('source','*.24tv.ua');}
- }else if(sources.length){
-  for(const country of run.settings.country_scope)q.append('sourceCountry',country.toLowerCase());
- }
- for(const domain of exclusions){q.append('excludeSource',domain);q.append('excludeSource','*.'+domain);}
- const response=await apiRequest(rt,job,run,'perigon','https://api.perigon.io/v1/all?'+q,{headers:{'x-api-key':rt.perigonKey}},page,maxCalls,0);
+ const url=perigonURL(run,job.payload,page,size);
+ const response=await apiRequest(rt,job,run,'perigon',url,{headers:{'x-api-key':rt.perigonKey}},page,maxCalls,0);
  if(response.capped)return {capped:true,candidates:[],next:false};
  if(response.status!==200)throw new Error('perigon_search_'+response.status);
  const data=response.data;if(!Array.isArray(data.articles))throw new Error('perigon_invalid_response');const list=data.articles;
