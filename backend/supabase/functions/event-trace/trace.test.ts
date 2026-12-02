@@ -32,6 +32,22 @@ Deno.test("failed Macron-Burnham search replay excludes noise and cannot promote
 });
 import { organicResults, tavily } from "./providers.ts";
 
+Deno.test("country terms remain valid provider anchors after generic-name filtering", async () => {
+  const { trace } = await import("./trace.ts");
+  const url = "https://news.example.org/negotiations";
+  const title = "Путин заявил о переговорах по Украине";
+  const result = await trace({ task: title, window: { from: "2026-12-02", through: "2026-12-02" }, locale: "ru" }, async () => {}, {
+    tavily: async () => [], brightSearch: async () => ({ hits: [], failures: 0 }), cloudflareConfigured: () => false,
+    newscatcherConfigured: () => true,
+    eventModel: async () => ({ news: { terms: [["Путин"], ["Украина", "Украине"]] } }),
+    newscatcherPage: async (_search, _page, _deadline, attempt) => {
+      attempt(); return { hits: [{ url, title, excerpt: title, publishedHint: "2026-12-02T12:00:00Z", countryHint: "RU" }], more: false, incomplete: false };
+    },
+    openArticle: async () => ({ ...metadataPage({ url }), title, excerpt: title, access: "readable", published: "2026-12-02T12:00:00Z" }),
+  });
+  expect(result.entries.map(entry => entry.url), [url]);
+});
+
 function expect(found: unknown, want: unknown) {
   if (JSON.stringify(found) !== JSON.stringify(want)) throw new Error(`Expected ${JSON.stringify(want)}, got ${JSON.stringify(found)}`);
 }

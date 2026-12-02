@@ -5,10 +5,13 @@ const filler = new Set((
   "предупреждение местный местных издания изданий агентств первоисточник распространение области область " +
   "года годов утром сведения материал источник история истории освещение освещали пожалуйста мчс интервью " +
   "возможной возможном возможного сильное сильный сильном последствия последствиях причина причины " +
-  "опубликована опубликован стенограмма разговор разговора президент сша сми россия россии украина украине " +
   "find trace search report reports reporting article articles original publication publications " +
-  "first early earliest official statement warning sources source media news story transcript conversation president"
+  "first early earliest official statement warning sources source media news story"
 ).split(" "));
+const genericNames = new Set([...filler, ...(
+  "опубликована опубликован стенограмма разговор разговора президент сша сми россия россии украина украине " +
+  "transcript conversation president"
+).split(" ")]);
 
 function words(value: string) {
   return value.normalize("NFC").toLowerCase().match(/\p{L}{3,}/gu) || [];
@@ -46,7 +49,7 @@ function nameKey(word: string) {
 
 function namedGroups(task: string) {
   return [...task.matchAll(/\p{Lu}[\p{Ll}\p{M}]{2,}(?:\s+\p{Lu}[\p{Ll}\p{M}]{2,})*/gu)]
-    .map(match => words(match[0]).filter(word => !filler.has(word)))
+    .map(match => words(match[0]).filter(word => !genericNames.has(word)))
     .filter(group => group.length).map(group => group.map(nameKey));
 }
 
