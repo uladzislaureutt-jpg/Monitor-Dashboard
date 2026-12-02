@@ -1,3 +1,4 @@
+import type { ReportedClaim } from "../backend/supabase/functions/event-trace/safety.ts";
 import { ensureWorkroomSession, loadWorkroomConfig, loadWorkroomSession } from "./workroom";
 
 export type EventEntry = {
@@ -28,6 +29,8 @@ export type EventTraceResult = {
   };
   warnings: string[];
   summary: string | null;
+  evidenceVersion?: 2;
+  reportedClaims?: ReportedClaim[];
   summarySources?: string[];
   observations?: Array<{ sourceId: string; excerpt: string; kind: "statement" | "detail" | "disputed" }>;
   checkedAt?: string;

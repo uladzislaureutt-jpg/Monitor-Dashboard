@@ -1,4 +1,5 @@
 import type { EventEntry, EventRun } from "./eventTrace";
+import { attributedSummary, safeEntries, sourceStatements } from "../backend/supabase/functions/event-trace/safety.ts";
 
 type Locale = "ru" | "be";
 export type ReportPart = { text: string; url?: string };
@@ -19,13 +20,14 @@ function dateLabel(value: string | null | undefined, locale: Locale, dayOnly = f
 export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   const tr = (ru: string, be: string) => locale === "be" ? be : ru;
   const result = run.result;
-  const entries = result?.entries ?? [];
+  const entries = result?.evidenceVersion === 2 ? result.entries : safeEntries(result?.entries ?? [], run.task);
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const earliest = result?.earliestId ? byId.get(result.earliestId) : undefined;
+  const earliest = entries.find(entry => entry.access !== "metadata" && entry.published && !entry.outsideWindow);
   const official = entries.find((entry) => entry.originKind === "official" && entry.access !== "metadata" && !entry.outsideWindow && entry.published);
   const cited = new Set(result?.citedSourceIds);
   const scoped = entries.filter((entry) => !entry.outsideWindow);
-  const evidence = result?.observations ?? [];
+  const evidence = (result?.observations ?? []).filter(item => byId.has(item.sourceId));
+  const claims = sourceStatements(result?.reportedClaims ?? evidence, entries);
   const text = (value: string): ReportPart => ({ text: value });
   const link = (entry: EventEntry, label = entry.publisher): ReportPart => ({ text: label, url: entry.url });
   const sourceList = (ids: string[]) => ids.flatMap((id) => {
@@ -55,7 +57,7 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   ];
   const summary: ReportPart[][] = [];
   if (earliest) {
-    summary.push([text(tr("Самая ранняя найденная публикация с подтверждённой датой", "Самая ранняя знойдзеная публікацыя з пацверджанай датай") + " — "),
+    summary.push([text(tr("Самая ранняя найденная публикация в проверенном корпусе", "Самая ранняя знойдзеная публікацыя ў правераным корпусе") + " — "),
       link(earliest), text(" · " + date(earliest.published))]);
     if (scoped.some((entry) => entry.id !== earliest.id && entry.published &&
         (entry.published.length === 10 || earliest.published?.length === 10) &&
@@ -66,7 +68,11 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   }
   if (official) summary.push([text(tr("Самое раннее найденное официальное сообщение", "Самае ранняе знойдзенае афіцыйнае паведамленне") + " — "),
     link(official), text(" · " + date(official.published))]);
-  if (result?.summary) summary.push([text(result.summary), ...sourceList(result.summarySources ?? [])]);
+  const safeSummary = attributedSummary(claims, entries, locale);
+  if (safeSummary) summary.push([text(safeSummary), ...sourceList([claims[0].sourceId])]);
+  if (entries.length && !entries.some(entry => entry.citations.length)) summary.push([text(tr(
+    "Цепочка происхождения сообщения не установлена. Самая ранняя найденная публикация не определяет автора исходных сведений.",
+    "Ланцуг паходжання паведамлення не ўстаноўлены. Самая ранняя знойдзеная публікацыя не вызначае аўтара зыходных звестак."))]);
   if (!summary.length) summary.push([text(tr("Датированный первоисточник пока не установлен.", "Датаваная першакрыніца пакуль не ўстаноўлена."))]);
 
   const dates = (entry: EventEntry): ReportPart[] => [
@@ -81,15 +87,19 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   const unavailable = entries.filter((entry) => entry.access === "metadata").length;
   const undated = entries.filter((entry) => !entry.published).length;
   const direct = entries.filter((entry) => entry.citations.length);
-  const selected = new Map(evidence.filter((p) => p.kind !== "disputed").map((p) => [p.sourceId, p.excerpt]));
-  const verified: ReportPart[][] = evidence.filter((p) => p.kind !== "disputed").map(makeEvidence);
-  if (!verified.length) {
-    for (const entry of [official, earliest].filter((entry, i, values): entry is EventEntry => Boolean(entry && values.indexOf(entry) === i))) {
-      verified.push([link(entry, entry.title), text(" · " + describe(entry) + " · " + access(entry))]);
-    }
-  }
+  const selected = new Map(claims.map(p => [p.sourceId, p.excerpt]));
+  const verified: ReportPart[][] = scoped.filter(entry => entry.access !== "metadata").slice(0, 8).map(entry => [
+    text(tr("Подтверждён факт публикации: ", "Пацверджаны факт публікацыі: ")), link(entry, entry.title),
+    text(" · " + access(entry) + (entry.published ? " · " + date(entry.published) : "")),
+  ]);
   if (!verified.length) verified.push([text(tr("Доступных материалов недостаточно, чтобы подтвердить детали.", "Даступных матэрыялаў недастаткова, каб пацвердзіць дэталі."))]);
-  const openChecks: ReportPart[][] = evidence.filter((p) => p.kind === "disputed").map(makeEvidence);
+  const openChecks: ReportPart[][] = claims.map(p => [
+    text(tr("Утверждение источника; независимая проверка не установлена. ", "Сцвярджэнне крыніцы; незалежная праверка не ўстаноўлена. ")),
+    text("«" + p.excerpt + "»"), ...sourceList([p.sourceId]),
+  ]);
+  openChecks.push(...evidence.filter(p => p.kind === "disputed").map(p => [
+    text(tr("Оговорка или оспаривание в источнике: ", "Агаворка або аспрэчванне ў крыніцы: ")), ...makeEvidence(p),
+  ]));
   if (unavailable || undated) openChecks.push([text(tr(
     `Доступны только метаданные для ${unavailable} публикаций. Дата не подтверждена у ${undated}.`,
     `Даступныя толькі метаданыя для ${unavailable} публікацый. Дата не пацверджаная ў ${undated}.`))]);
@@ -126,7 +136,7 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
           dates(entry),
           [...(entry.country && /^[A-Z]{2}$/.test(entry.country) ? [text(country(entry.country) + " · ")] : []), link(entry)],
           [text(describe(entry))],
-          [link(entry, entry.title), ...(selected.has(entry.id) ? [text(" · «" + selected.get(entry.id) + "»")] : [])],
+          [link(entry, entry.title), ...(selected.has(entry.id) ? [text(" · " + tr("Источник утверждает: ", "Крыніца сцвярджае: ") + "«" + selected.get(entry.id) + "»")] : [])],
           entry.citations.length ? entry.citations.flatMap((citation, index) => {
             const source = byId.get(citation.sourceId);
             return source ? [...(index ? [text(" · ")] : []), link(source), text(" — «" + citation.evidence + "»")] : [];
