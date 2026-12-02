@@ -8,7 +8,7 @@ Deno.test('normal Russian numeral inflections and duration compounds preserve th
  const rows=[['3-day visit','трёхдневный визит'],['3-day visit','трехдневного визита'],['2-year agreement','двухлетнее соглашение'],
   ['5-hour meeting','пятичасовая встреча'],['21-day visit','двадцатиоднодневный визит'],['23 projects','двадцать три проекта'],
   ['35 projects in 2026','тридцать пять проектов в 2026 году'],['2 astronauts','два астронавта'],['2 astronauts','с двумя астронавтами'],
-  ['85 years','восемьдесят пять лет'],['2000 people','две тысячи человек'],['1500 people','одна тысяча пятьсот человек']];
+  ['85 years','восемьдесят пять лет'],['2000 people','две тысячи человек'],['1500 people','одна тысяча пятьсот человек'],['1500 people','1 тысяча 500 человек'],['1500000 people','1 миллион 500 тысяч человек']];
  for(const [source,target] of rows)equal(missingSourceNumbers(source,target),[]);
 });
 
@@ -21,7 +21,7 @@ Deno.test('decimal, scale and thousands typography preserve values without float
 
 Deno.test('changed quantities, missing years and fabricated duration values remain rejected',()=>{
  for(const [source,target] of [['3-day visit','двухдневный визит'],['23 projects','три проекта'],
-  ['35 projects in 2026','тридцать пять проектов'],['2000 people','две тысячи пятьсот человек'],
+  ['35 projects in 2026','тридцать пять проектов'],['2000 people','две тысячи пятьсот человек'],['2000 people','2 тысячи 500 человек'],['2000 people','две тысячи 500 человек'],
   ['1.5 million people','1,6 миллиона человек'],['2026.12.02','встреча 2 декабря']])assert(missingSourceNumbers(source,target).length);
  equal(cardValidationIssues('3-day visit',{title_ru:'Двухдневный визит президента',excerpt_ru:'Переговоры о сотрудничестве.'}),['missing_source_number:3']);
 });

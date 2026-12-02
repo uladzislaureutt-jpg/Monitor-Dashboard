@@ -78,3 +78,20 @@ Deno.test('worker keeps parent coverage when all split children cannot fit, then
   equal(f.scheduled.length,1);
  }finally{globalThis.fetch=original;}
 });
+
+Deno.test('Perigon partitions an overfull source group only when both children fit the existing budget',async()=>{
+ const original=globalThis.fetch;
+ const payload={page:0,layer:'catalog',partition:'d0',source_domains:['ansa.it','aif.ru','news.yahoo.com','fakt.pl'],quota:{requestsUsed:63,requestLimit:150,maxPageSize:100,paginationLimit:300}};
+ globalThis.fetch=async()=>Response.json({numResults:439,articles:Array.from({length:100},(_,i)=>({articleId:String(i),url:'https://outside-catalog.test/'+i,title:'Lukashenko'}))});
+ try{for(const [limit,expected] of [[8,'split'],[4,'page'],[3,'stop']] as const){
+  const run={...base,assistant_id:1,settings:{...base.settings,perigon_per_run:limit,perigon_reserve:10}},f=fixture(run,[],3);
+  const result=await workOne(f.rt,{id:1,kind:'perigon',run_id:'r',payload} as Job);
+  if(expected==='split'){
+   equal(result.split,true);equal(f.scheduled.length,2);
+   equal(f.scheduled.flatMap(j=>j.payload.source_domains),payload.source_domains);
+   equal(f.scheduled.map(j=>j.payload.partition),['d0.0','d0.1']);
+  }else if(expected==='page'){
+   equal(result.split,false);equal(f.scheduled.length,1);equal(f.scheduled[0].payload.page,1);
+  }else{equal(f.scheduled.length,0);equal(result.warnings?.some((s:string)=>s.includes('бюджет запросов')),true);}
+ }}finally{globalThis.fetch=original;}
+});

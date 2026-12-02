@@ -7,7 +7,7 @@ import {translateCard} from './translation.ts';
 import {indexGithub} from './github.ts';
 import {assistantId,cloroCountries,currentsPlans,probeAssistant2,submitCloro,pollCloro,searchCurrents} from './assistant2.ts';
 import {thenewsPlans,searchTheNews,continueDiscovery,discoveryJobKey,thenewsSplitPlans} from './discovery.ts';
-import {perigonCatalog,budgetedCatalogPlans} from './perigon-scope.ts';
+import {perigonCatalog,budgetedCatalogPlans,splitPerigonPlan} from './perigon-scope.ts';
 
 export async function enqueue(rt:Runtime,run:string|null,kind:string,payload:any,key:string,available?:string){
  const result=await rt.db.from('l_news_jobs').upsert({run_id:run,kind,payload,dedupe_key:key,...(available?{available_at:available}:{})},{onConflict:'dedupe_key',ignoreDuplicates:true});must(result);
@@ -232,10 +232,19 @@ export async function workOne(rt:Runtime,job:Job){
   let extend=found.next&&!result.capped;
   let room=true;
   let split=false;
-  if(['currents','thenews'].includes(job.kind)){
+  if(['currents','thenews','perigon'].includes(job.kind)){
    const planned=await rt.db.from('l_news_jobs').select('id',{count:'exact',head:true}).eq('run_id',run.id).eq('kind',job.kind);
    if(planned.error)throw planned.error;
-   room=(planned.count||0)<Number(run.settings[job.kind+'_per_run']);
+   const limit=job.kind==='perigon'?perigonBudget(found.quota||job.payload.quota||{},run.settings.perigon_per_run,run.settings.perigon_reserve):Number(run.settings[job.kind+'_per_run']);
+   room=(planned.count||0)<limit;
+   if(job.kind==='perigon'&&room){
+    const parts=splitPerigonPlan(job.payload,Number(found.total),Number(found.page),Number(found.quota?.paginationLimit)||300);
+    if(parts.length&&(planned.count||0)+parts.length<=limit){
+     for(const part of parts)await enqueue(rt,run.id,'perigon',{...part,quota:found.quota},run.id+':perigon:'+part.partition+':0');
+     split=true;
+    }
+   }
+   if(job.kind==='perigon'&&found.next&&!room)found.warnings=[...(found.warnings||[]),'Perigon: достигнут бюджет запросов; оставшиеся записи этой группы каталога не проверены.'];
    if(job.kind==='thenews'&&extend&&room){
     const parts=thenewsSplitPlans(run,job.payload,found,sources);
     // Split only when all child directions fit; otherwise retain parent paging.
@@ -244,7 +253,7 @@ export async function workOne(rt:Runtime,job:Job){
      split=true;
     }
    }
-   extend=extend&&room&&!split&&continueDiscovery(job.kind,Number(found.page),Number(found.max_pages),true,result.new_to_index+result.kept);
+   extend=extend&&room&&!split&&(job.kind==='perigon'||continueDiscovery(job.kind,Number(found.page),Number(found.max_pages),true,result.new_to_index+result.kept));
   }
   if(extend&&job.kind==='newsdata'){const cursor=found.next_cursor;await enqueue(rt,run.id,'newsdata',{...job.payload,cursor,page:Number(found.page)+1},run.id+':newsdata:'+job.payload.query_index+':'+cursor);extend=false;}
   if(extend){const next=Number(found.page)+1,plan={...job.payload,page:next,quota:found.quota||job.payload.quota};
@@ -252,7 +261,7 @@ export async function workOne(rt:Runtime,job:Job){
    await enqueue(rt,run.id,job.kind,plan,key);
   }
   if(found.split){const middle=new Date(Math.floor((Date.parse(found.from)+Date.parse(found.to))/2)).toISOString();for(const [from,to] of [[found.from,middle],[middle,found.to]])await enqueue(rt,run.id,'gdelt',{from,to},run.id+':gdelt:'+from+':'+to);}
-  const discovery=job.kind==='perigon'?{page:found.page,total_hits:found.total,catalog_only:true,source_domains:job.payload.source_domains.length,partition:job.payload.partition}:
+  const discovery=job.kind==='perigon'?{page:found.page,total_hits:found.total,catalog_only:true,source_domains:job.payload.source_domains.length,partition:job.payload.partition,split}:
    ['currents','thenews'].includes(job.kind)?{page:found.page,...(job.kind==='currents'?{language:job.payload.language,type:found.type,variant:found.variant}:{total_hits:found.total_hits,partition:job.payload.partition??null,split})}:{};
   return found.warnings?.length?{...result,...discovery,warnings:found.warnings}:{...result,...discovery};
  }

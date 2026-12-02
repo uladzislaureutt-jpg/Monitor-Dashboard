@@ -1,6 +1,6 @@
-import {PERIGON_CATALOG_QUERY,PERIGON_MAX_URL,budgetedCatalogPlans,catalogDomains,directCatalogPlans,perigonCatalog,perigonURL,sourcePatterns} from './perigon-scope.ts';
+import {PERIGON_CATALOG_QUERY,PERIGON_MAX_URL,budgetedCatalogPlans,catalogDomains,directCatalogPlans,perigonCatalog,perigonURL,sourcePatterns,splitPerigonPlan} from './perigon-scope.ts';
 import {searchPerigon} from './providers.ts';
-import {QUERY,ROLE_QUERY,sha} from './core.ts';
+import {QUERY,ROLE_QUERY} from './core.ts';
 import type {Runtime,Run,Job} from './providers.ts';
 import catalog from '../../../../tests/fixtures/perigon-catalog-20261202.json' with {type:'json'};
 const assert=(x:unknown)=>{if(!x)throw new Error('assertion failed');};
@@ -44,56 +44,17 @@ Deno.test('empty, malformed or unrestricted scopes cannot send a paid request',a
  }finally{globalThis.fetch=old;}
 });
 
-Deno.test('an immutable private group freezes all approved root and subdomains in one combined query',async()=>{
- const f=fixture(),old=globalThis.fetch,calls:any[]=[];
- globalThis.fetch=async(url,init)=>{calls.push({url:String(url),method:init?.method});
-  if(init?.method==='POST')return Response.json(JSON.parse(String(init.body)),{status:201});return Response.json([]);};
- try{const result=await perigonCatalog(f.rt,run,sources);equal(result.plans.length,1);equal(result.management_calls,2);equal(result.warnings,[]);
-  equal(f.cache().patterns,2124);assert(result.plans[0].source_group);
-  const u=new URL(perigonURL(run,result.plans[0]));assert(u.href.length<3000);equal(u.searchParams.get('source'),null);
-  equal(u.searchParams.get('q'),PERIGON_CATALOG_QUERY);
-  const cached=await perigonCatalog(f.rt,run,sources);equal(cached.management_calls,0);equal(calls.length,2);
-  equal(cached.plans,result.plans);
+Deno.test('catalog scoping uses explicit filters without provider-management calls',async()=>{
+ const old=globalThis.fetch;let calls=0;globalThis.fetch=async()=>{calls++;throw new Error('No provider call during planning');};
+ try{const result=await perigonCatalog(fixture().rt,run,sources);equal(result.management_calls,0);equal(calls,0);
+  equal(result.plans.length,3);equal(result.domains,1062);
+  equal(result.plans.flatMap(p=>p.source_domains),catalogDomains(sources,run.settings.countries));
  }finally{globalThis.fetch=old;}
 });
 
-Deno.test('a missing resolve result can be created and a concurrent create is verified before reuse',async()=>{
- const old=globalThis.fetch;let calls=0;const domains=catalogDomains(sources,run.settings.countries),patterns=sourcePatterns(domains);
- const name='monitor-l1-'+(await sha(patterns.join('\n'))).slice(0,16);
- globalThis.fetch=async(_url,init)=>{calls++;return calls===1?Response.json({}, {status:404}):init?.method==='POST'?Response.json({}, {status:409}):Response.json([{name,domains:patterns}]);};
- try{const result=await perigonCatalog(fixture().rt,run,sources);equal(result.plans.length,1);equal(result.management_calls,3);equal(result.warnings,[]);}
- finally{globalThis.fetch=old;}
-});
-
-Deno.test('denied group management falls back to exact domains and its denial is cached',async()=>{
- const f=fixture(),old=globalThis.fetch;let calls=0;
- globalThis.fetch=async()=>{calls++;return Response.json({}, {status:403});};
- try{const result=await perigonCatalog(f.rt,run,sources);assert(result.plans.length>1);assert(result.plans.length<=8);
-  equal(result.plans.flatMap(p=>p.source_domains),catalogDomains(sources,run.settings.countries));assert(result.warnings.length);
-  for(const p of result.plans)assert(new URL(perigonURL(run,p)).searchParams.has('source'));
-  const cached=await perigonCatalog(f.rt,run,sources);equal(calls,1);equal(cached.management_calls,0);
- }finally{globalThis.fetch=old;}
-});
-
-Deno.test('a private group with missing or extra publishers is never trusted',async()=>{
- const old=globalThis.fetch;
- globalThis.fetch=async(url,init)=>init?.method==='POST'?Response.json({name:JSON.parse(String(init.body)).name,domains:['outside.test']},{status:201}):Response.json([]);
- try{const result=await perigonCatalog(fixture().rt,run,sources);assert(result.plans.every(p=>!p.source_group));assert(result.warnings.length);}
- finally{globalThis.fetch=old;}
-});
-
-Deno.test('a transport failure refreshes account limits and keeps explicit publisher fences',async()=>{
- const old=globalThis.fetch;globalThis.fetch=()=>Promise.reject(new TypeError('transport'));
- try{const result=await perigonCatalog(fixture().rt,run,sources);equal(result.management_calls,1);assert(result.plans.length>1);}
- finally{globalThis.fetch=old;}
-});
-
-Deno.test('changing the selected catalog never reuses a broader cached group',async()=>{
- const old=globalThis.fetch,f=fixture();
- globalThis.fetch=async(_url,init)=>init?.method==='POST'?Response.json(JSON.parse(String(init.body)),{status:201}):Response.json([]);
- try{const all=await perigonCatalog(f.rt,run,sources),scoped=await perigonCatalog(f.rt,{...run,settings:{...run.settings,countries:['CN']}},sources);
-  assert(all.plans[0].source_group!==scoped.plans[0].source_group);equal(scoped.domains,25);
- }finally{globalThis.fetch=old;}
+Deno.test('a publisher root retains known separately indexed 24 Kanal subdomains',()=>{
+ const q=new URL(perigonURL(run,{source_domains:['news.yahoo.com','24tv.ua']})).searchParams;
+ equal(q.get('source'),'news.yahoo.com,24tv.ua,*.24tv.ua');
 });
 
 Deno.test('a reduced budget rotates complete source groups rather than silently widening the search',()=>{
@@ -113,4 +74,13 @@ Deno.test('filtered article calls preserve the original window, reservation and 
   equal(f.updates[0].details.catalog_only,true);equal(f.updates[0].details.source_domains,1);equal(f.updates[0].details.filter,'source');
   assert(!JSON.stringify(f.updates).includes('secret-fixture'));
  }finally{globalThis.fetch=old;}
+});
+
+Deno.test('an overfull first page splits only its approved domains into disjoint smaller searches',()=>{
+ const parent=directCatalogPlans(run,catalogDomains(sources,run.settings.countries))[0];
+ const parts=splitPerigonPlan(parent,439,0,300);equal(parts.length,2);
+ equal(parts.flatMap(p=>p.source_domains),parent.source_domains);
+ assert(parts[0].partition!==parts[1].partition);assert(parts.every(p=>p.page===0&&perigonURL(run,p).length<=PERIGON_MAX_URL));
+ equal(splitPerigonPlan(parent,300,0,300),[]);equal(splitPerigonPlan(parent,439,1,300),[]);
+ equal(splitPerigonPlan({...parent,source_domains:['ansa.it']},439,0,300),[]);
 });

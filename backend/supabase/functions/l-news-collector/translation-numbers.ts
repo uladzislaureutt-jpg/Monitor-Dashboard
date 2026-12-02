@@ -35,17 +35,12 @@ function compoundNumber(prefix:string):number|null{
 
 export function numberValues(text:string,source=false):Set<string>{
  const values=new Set<string>();
- for(const m of text.matchAll(/\d+(?:[ \u00a0\u202f]\d{3}(?!\d))*(?:[.,]\d+)*/g)){
-  const raw=m[0].replace(/[ \u00a0\u202f]/g,''),factor=factorAt(text.slice(m.index!+m[0].length));
-  if(/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw)){
-   values.add(decimalKey(raw.replaceAll(',',''),factor));
-   if(!source&&raw.indexOf(',')===raw.lastIndexOf(',')&&!raw.includes('.'))values.add(decimalKey(raw.replace(',','.'),factor));
-  }else if(/^\d+(?:[.,]\d+)?$/.test(raw))values.add(decimalKey(raw.replace(',','.'),factor));
-  else for(const part of raw.split(/[.,]/))values.add(decimalKey(part));
- }
+ const consumed:[number,number][]=[];
  const tokens=[...text.toLowerCase().matchAll(/\d+(?:[.,]\d+)*|[а-яё]+/g)];
  for(let i=0;i<tokens.length;i++){
-  const word=tokens[i][0];let value=words.get(word);
+  const word=tokens[i][0];
+  const literalInteger=/^\d+$/.test(word)&&BigInt(word)<=1000000000000n;
+  let value=literalInteger?Number(word):words.get(word);
   if(value===undefined){
    if(/^тысяч(?:а|и|у|е)$/.test(word)&&(i===0||!/^\d/.test(tokens[i-1][0])))values.add('1000');
    const compound=word.match(/^([а-яё]+?)(?:дневн|недельн|месячн|летн|годичн|часов|минутн|секундн|процентн|километров)[а-яё]*$/);
@@ -56,10 +51,25 @@ export function numberValues(text:string,source=false):Set<string>{
   while(j<tokens.length&&!text.slice(tokens[j-1].index!+tokens[j-1][0].length,tokens[j].index).trim()){
    const next=tokens[j][0],factor=factorAt(next);
    if(factor!==1n){total+=BigInt(value)*factor;value=0;previous=1000000000000;j++;}
-   else if(words.has(next)&&words.get(next)!<previous&&previous>=20){previous=words.get(next)!;value+=previous;j++;}
-   else break;
+   else {
+    const n=/^\d+$/.test(next)&&BigInt(next)<=1000000000000n?Number(next):words.get(next);
+    if(n!==undefined&&n<previous&&previous>=20){previous=n;value+=n;j++;}else break;
+   }
   }
-  values.add((total+BigInt(value)).toString());i=j-1;
+  if(!literalInteger||j>i+1){
+   values.add((total+BigInt(value)).toString());
+   consumed.push([tokens[i].index!,tokens[j-1].index!+tokens[j-1][0].length]);
+  }
+  i=j-1;
+ }
+ for(const m of text.matchAll(/\d+(?:[ \u00a0\u202f]\d{3}(?!\d))*(?:[.,]\d+)*/g)){
+  if(consumed.some(([a,b])=>m.index!>=a&&m.index!+m[0].length<=b))continue;
+  const raw=m[0].replace(/[ \u00a0\u202f]/g,''),factor=factorAt(text.slice(m.index!+m[0].length));
+  if(/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw)){
+   values.add(decimalKey(raw.replaceAll(',',''),factor));
+   if(!source&&raw.indexOf(',')===raw.lastIndexOf(',')&&!raw.includes('.'))values.add(decimalKey(raw.replace(',','.'),factor));
+  }else if(/^\d+(?:[.,]\d+)?$/.test(raw))values.add(decimalKey(raw.replace(',','.'),factor));
+  else for(const part of raw.split(/[.,]/))values.add(decimalKey(part));
  }
  return values;
 }

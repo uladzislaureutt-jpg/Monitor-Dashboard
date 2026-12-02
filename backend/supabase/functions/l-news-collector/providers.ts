@@ -55,7 +55,7 @@ export async function apiRequest(rt:Runtime,job:Job,run:Run,provider:string,url:
  catch{data={error:'transport_or_timeout'};}
  const returned=(data?.articles||data?.results||[]).length;
  must(await rt.db.from('l_news_usage').update({status,result_count:returned,credits:status===200||(run.assistant_id===2&&status===0)?credits:0,elapsed_ms:Date.now()-started,details:{attempt:job.attempts,assistant_id:run.assistant_id??1,total_hits:data?.total_hits??data?.numResults??null,
-  ...(provider==='perigon'?{catalog_only:true,source_domains:job.payload.source_domains?.length??0,partition:job.payload.partition??null,filter:job.payload.source_group?'sourceGroup':'source'}:{}),
+  ...(provider==='perigon'?{catalog_only:true,source_domains:job.payload.source_domains?.length??0,partition:job.payload.partition??null,filter:'source'}:{}),
   ...(provider==='newscatcher'?{rate_wait_ms}:{})}}).eq('id',id));
  return {capped:false,data,status};
 }

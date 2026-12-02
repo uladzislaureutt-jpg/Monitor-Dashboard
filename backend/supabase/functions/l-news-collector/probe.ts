@@ -9,19 +9,22 @@ export async function probe(rt:Runtime,job:Job){
   if(!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||Date.parse(from)>=Date.parse(to)||Date.parse(to)-Date.parse(from)>72*3600000)throw new Error('invalid_probe_window');
   const run={id:null,from_at:from,to_at:to,settings:{countries:[...new Set(sources.map(s=>s.country))],perigon_per_run:1,perigon_reserve:10},assistant_id:1,number:1} as unknown as Run;
   const before=await perigonLimits(rt),catalog=await perigonCatalog(rt,run,sources),quota=catalog.management_calls?await perigonLimits(rt):before;
-  let plan=catalog.plans[0];
+  const partition=Number(job.payload.partition??0);
+  if(!Number.isInteger(partition)||partition<0||partition>=catalog.plans.length)throw new Error('invalid_probe_partition');
+  let plan=catalog.plans[partition];
   if(Array.isArray(job.payload.control_domains)){
    const domains=job.payload.control_domains;
    if(!domains.length||domains.length>10||domains.some((d:unknown)=>typeof d!=='string'||!sources.some(s=>s.domain===d)))throw new Error('invalid_probe_catalog_control');
    plan={page:0,layer:'catalog',partition:'control',source_domains:domains};
   }
-  const found=plan?await searchPerigon(rt,{...job,payload:{...plan,catalog_probe:true,modern_endpoint:job.payload.modern_endpoint===true,quota:{...quota,maxPageSize:5}}},run):null;
+  const sampleSize=job.payload.sample_size===100?100:5;
+  const found=plan?await searchPerigon(rt,{...job,payload:{...plan,catalog_probe:true,modern_endpoint:job.payload.modern_endpoint===true,quota:{...quota,maxPageSize:sampleSize}}},run):null;
   const after=await perigonLimits(rt);
   return {version:VERSION,diagnostic:'catalog_scope_only',catalog_sources:catalog.domains,groups:catalog.plans.length,
-   mode:plan?.source_group?'sourceGroup':'source',management_calls:catalog.management_calls,warnings:catalog.warnings,
+   mode:'source',management_calls:catalog.management_calls,warnings:catalog.warnings,
    total_hits:found?.total??null,returned:found?.candidates?.length??0,capped:found?.capped??false,
    outside_catalog:found?.candidates?.filter((c:Candidate)=>!sourceFor(c.url,sources)).length??0,
-   samples:found?.candidates?.map((c:Candidate)=>({domain:c.domain,title:c.title})),
+   samples:found?.candidates?.slice(0,5).map((c:Candidate)=>({domain:c.domain,title:c.title})),
    requests_used_before:before.requestsUsed,requests_used_after:after.requestsUsed,
    measured_billable_delta:Number(after.requestsUsed)-Number(before.requestsUsed),cards_enqueued:0};
  }
