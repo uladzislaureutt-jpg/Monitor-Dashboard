@@ -9,8 +9,13 @@ export async function probe(rt:Runtime,job:Job){
   if(!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||Date.parse(from)>=Date.parse(to)||Date.parse(to)-Date.parse(from)>72*3600000)throw new Error('invalid_probe_window');
   const run={id:null,from_at:from,to_at:to,settings:{countries:[...new Set(sources.map(s=>s.country))],perigon_per_run:1,perigon_reserve:10},assistant_id:1,number:1} as unknown as Run;
   const before=await perigonLimits(rt),catalog=await perigonCatalog(rt,run,sources),quota=catalog.management_calls?await perigonLimits(rt):before;
-  const plan=catalog.plans[0];
-  const found=plan?await searchPerigon(rt,{...job,payload:{...plan,catalog_probe:true,quota:{...quota,maxPageSize:5}}},run):null;
+  let plan=catalog.plans[0];
+  if(Array.isArray(job.payload.control_domains)){
+   const domains=job.payload.control_domains;
+   if(!domains.length||domains.length>10||domains.some((d:unknown)=>typeof d!=='string'||!sources.some(s=>s.domain===d)))throw new Error('invalid_probe_catalog_control');
+   plan={page:0,layer:'catalog',partition:'control',source_domains:domains};
+  }
+  const found=plan?await searchPerigon(rt,{...job,payload:{...plan,catalog_probe:true,modern_endpoint:job.payload.modern_endpoint===true,quota:{...quota,maxPageSize:5}}},run):null;
   const after=await perigonLimits(rt);
   return {version:VERSION,diagnostic:'catalog_scope_only',catalog_sources:catalog.domains,groups:catalog.plans.length,
    mode:plan?.source_group?'sourceGroup':'source',management_calls:catalog.management_calls,warnings:catalog.warnings,

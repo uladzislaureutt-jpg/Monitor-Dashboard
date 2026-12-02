@@ -69,7 +69,8 @@ export async function searchPerigon(rt:Runtime,job:Job,run:Run){
   capped:false,candidates:[] as Candidate[],next:false,
   warnings:['Perigon: достигнут предел выдачи — '+providerPageCap+' результатов на одно поисковое направление. Разовый лимит API не исчерпан.']
  };
- const url=perigonURL(run,job.payload,page,size);
+ const requestURL=perigonURL(run,job.payload,page,size);
+ const url=job.payload.catalog_probe&&job.payload.modern_endpoint?requestURL.replace('/v1/all?','/v1/articles/all?'):requestURL;
  const response=await apiRequest(rt,job,run,'perigon',url,{headers:{'x-api-key':rt.perigonKey}},page,maxCalls,0);
  if(response.capped)return {capped:true,candidates:[],next:false};
  if(response.status!==200)throw new Error('perigon_search_'+response.status);

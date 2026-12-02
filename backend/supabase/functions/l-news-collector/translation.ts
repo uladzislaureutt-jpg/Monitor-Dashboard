@@ -1,25 +1,29 @@
 import {Candidate,Source,clean} from './core.ts';
 import type {RelevancePassage} from './core.ts';
 import {Job,Run,Runtime,must,reserve} from './providers.ts';
+import {missingSourceNumbers} from './translation-numbers.ts';
 
 function parseOutput(text:string):any {try{return JSON.parse(text.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{const a=text.indexOf('{'),b=text.lastIndexOf('}');if(a>=0&&b>a)return JSON.parse(text.slice(a,b+1));throw new Error('translation_not_json');}}
 export function validRussianCard(original:string,output:any):boolean {
- if(typeof output?.title_ru!=='string'||output.title_ru.trim().length<4||output.title_ru.length>800||typeof output?.excerpt_ru!=='string'||output.excerpt_ru.length>3500)return false;
- if(!/[А-Яа-яЁё]{2,}/.test(output.title_ru)||/[јљњћђџЈЉЊЋЂЏ]/.test(output.title_ru))return false;
- const nums=(s:string)=>new Set((s.match(/\d+(?:[.,]\d+)*/g)||[]).map(x=>x.replace(/,/g,'.')));
- const a=nums(original),b=nums(output.title_ru+' '+output.excerpt_ru);return [...a].every(n=>b.has(n));
+ return cardValidationIssues(original,output).length===0;
+}
+export function cardValidationIssues(original:string,output:any):string[]{
+ if(typeof output?.title_ru!=='string'||output.title_ru.trim().length<4||output.title_ru.length>800)return ['invalid_title_ru'];
+ if(typeof output?.excerpt_ru!=='string'||output.excerpt_ru.length>3500)return ['invalid_excerpt_ru'];
+ if(!/[А-Яа-яЁё]{2,}/.test(output.title_ru)||/[јљњћђџЈЉЊЋЂЏ]/.test(output.title_ru))return ['title_not_russian'];
+ return missingSourceNumbers(original,output.title_ru+' '+output.excerpt_ru).map(n=>'missing_source_number:'+n);
 }
 type CardDraft={accepted:true;title:string;lead:string;route:string;evidence?:string}
  |{accepted:false;reason:'passing_lukashenko_mention'|'insufficient_lukashenko_context'};
 
-function cardDraft(value:any,c:Candidate,excerpt:string,route:string,isRussian:boolean,review?:RelevancePassage[]):CardDraft|null{
+function cardDraft(value:any,c:Candidate,excerpt:string,route:string,isRussian:boolean,review?:RelevancePassage[],issues:string[]=[]):CardDraft|null{
  let evidence:string|undefined;
  if(review){
   if(value?.verdict==='passing_reference')return {accepted:false,reason:'passing_lukashenko_mention'};
   if(value?.verdict==='insufficient_context')return {accepted:false,reason:'insufficient_lukashenko_context'};
-  if(value?.verdict!=='substantive'||!Number.isInteger(value.evidence_index))return null;
+  if(value?.verdict!=='substantive'||!Number.isInteger(value.evidence_index)){issues.push('invalid_verdict_or_evidence_index');return null;}
   evidence=review[value.evidence_index]?.quote;
-  if(!evidence)return null;
+  if(!evidence){issues.push('evidence_index_out_of_range');return null;}
   excerpt=evidence;
  }
  const title=isRussian?c.title:clean(value?.title_ru);
@@ -27,7 +31,9 @@ function cardDraft(value:any,c:Candidate,excerpt:string,route:string,isRussian:b
  // For independent news-lead drafting, only title numerals are obligatory.
  // The evidence excerpt can contain unrelated figures from nearby sentences.
  const validationSource=review?c.title:c.title+' '+excerpt;
- if(typeof value?.excerpt_ru!=='string'||!lead||!validRussianCard(validationSource,{title_ru:title,excerpt_ru:lead}))return null;
+ issues.push(...cardValidationIssues(validationSource,{title_ru:title,excerpt_ru:lead}));
+ if(typeof value?.excerpt_ru!=='string'||!lead)issues.push('empty_excerpt_ru');
+ if(issues.length)return null;
  return {accepted:true,title,lead,route,evidence};
 }
 
@@ -63,6 +69,7 @@ export async function translateCard(rt:Runtime,job:Job,run:Run|null,c:Candidate,
   }
   const id=await reserve(rt,job,run,route.name,review?'review_card_relevance':'translate_card',0,600,15000);if(!id)continue;
   const start=Date.now();let status=0,usage:any={},accepted=false,failure_reason='not_accepted',output_chars=0;
+  const validation_errors:string[]=[];
   try{
    const response=route.name==='gemini'?await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{
     method:'POST',headers:{'content-type':'application/json','x-goog-api-key':route.key},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{temperature:.1,responseMimeType:'application/json',maxOutputTokens:1800}}),signal:AbortSignal.timeout(Math.min(28000,remaining))
@@ -84,13 +91,13 @@ export async function translateCard(rt:Runtime,job:Job,run:Run|null,c:Candidate,
     let parsed:any=null;
     try{parsed=parseOutput(text);}catch{failure_reason='invalid_json';}
     if(parsed){
-     const draft=cardDraft(parsed,c,input.excerpt,route.name,isRussian,review);
+     const draft=cardDraft(parsed,c,input.excerpt,route.name,isRussian,review,validation_errors);
      if(draft){accepted=true;must(await rt.db.from('l_news_usage').update({status,elapsed_ms:Date.now()-start,details:{accepted:true,usage,input_chars:prompt.length,output_chars:text.length,...(review?{relevant:draft.accepted}:{})}}).eq('id',id));return draft;}
      failure_reason='invalid_card_schema_or_evidence';
     }
    }else failure_reason='http_'+status;
   }catch{failure_reason='transport_or_parse_error';}
-  must(await rt.db.from('l_news_usage').update({status,elapsed_ms:Date.now()-start,details:{accepted,usage,input_chars:prompt.length,output_chars,failure_reason}}).eq('id',id));
+  must(await rt.db.from('l_news_usage').update({status,elapsed_ms:Date.now()-start,details:{accepted,usage,input_chars:prompt.length,output_chars,failure_reason,...(validation_errors.length?{validation_errors}:{})}}).eq('id',id));
  }
  throw new Error(review?'relevance_review_unavailable':'translation_unavailable');
 }
