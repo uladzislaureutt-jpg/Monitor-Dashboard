@@ -28,6 +28,11 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   const scoped = entries.filter((entry) => !entry.outsideWindow);
   const evidence = (result?.observations ?? []).filter(item => byId.has(item.sourceId));
   const claims = sourceStatements(result?.reportedClaims ?? evidence, entries);
+  const provenance = result?.provenance;
+  const edges = provenance?.edges ?? entries.flatMap(entry => entry.citations.map(citation => ({
+    fromId: entry.id, toId: citation.sourceId, basis: "attribution" as const, evidence: citation.evidence,
+    identityEvidence: undefined as string | undefined, targetPublishedLater: undefined as boolean | undefined,
+  })));
   const text = (value: string): ReportPart => ({ text: value });
   const link = (entry: EventEntry, label = entry.publisher): ReportPart => ({ text: label, url: entry.url });
   const sourceList = (ids: string[]) => ids.flatMap((id) => {
@@ -38,8 +43,11 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   const country = (code: string) => regions.of(code) || code;
   const describe = (entry: EventEntry): string => [
     entry.originKind === "official" ? tr("Официальное сообщение", "Афіцыйнае паведамленне")
+      : entry.publicationKind === "blog" ? tr("Публикация в блоге", "Публікацыя ў блогу")
+      : entry.publicationKind === "social" ? tr("Социальная публикация", "Сацыяльная публікацыя")
+      : entry.publicationKind === "document" ? tr("Документ", "Дакумент")
       : entry.citations.length ? tr("Публикация со ссылкой", "Публікацыя са спасылкай")
-      : tr("Сообщение редакции", "Паведамленне рэдакцыі"),
+      : tr("Публикация источника", "Публікацыя крыніцы"),
     cited.has(entry.id) ? tr("На материал ссылаются", "На матэрыял спасылаюцца") : "",
     entry.outsideWindow ? tr("Вне периода", "Па-за перыядам") : "",
   ].filter(Boolean).join(" · ");
@@ -70,9 +78,12 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
     link(official), text(" · " + date(official.published))]);
   const safeSummary = attributedSummary(claims, entries, locale);
   if (safeSummary) summary.push([text(safeSummary), ...sourceList([claims[0].sourceId])]);
-  if (entries.length && !entries.some(entry => entry.citations.length)) summary.push([text(tr(
+  if (entries.length && !edges.length) summary.push([text(tr(
     "Цепочка происхождения сообщения не установлена. Самая ранняя найденная публикация не определяет автора исходных сведений.",
     "Ланцуг паходжання паведамлення не ўстаноўлены. Самая ранняя знойдзеная публікацыя не вызначае аўтара зыходных звестак."))]);
+  if (provenance && edges.length) summary.push([text(tr(
+    `В проверенном корпусе установлены связи публикаций: ${edges.length}. Неразрешённые звенья: ${provenance.unresolved.length}. Наличие связи не удостоверяет содержание сообщения.`,
+    `У правераным корпусе ўстаноўлены сувязі публікацый: ${edges.length}. Нявырашаныя звёны: ${provenance.unresolved.length}. Наяўнасць сувязі не засведчвае змест паведамлення.`))]);
   if (!summary.length) summary.push([text(tr("Датированный первоисточник пока не установлен.", "Датаваная першакрыніца пакуль не ўстаноўлена."))]);
 
   const dates = (entry: EventEntry): ReportPart[] => [
@@ -91,6 +102,7 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   const verified: ReportPart[][] = scoped.filter(entry => entry.access !== "metadata").slice(0, 8).map(entry => [
     text(tr("Подтверждён факт публикации: ", "Пацверджаны факт публікацыі: ")), link(entry, entry.title),
     text(" · " + access(entry) + (entry.published ? " · " + date(entry.published) : "")),
+    ...(entry.feedUrl ? [{ text: tr(" · Публичная лента издателя", " · Публічная стужка выдаўца"), url: entry.feedUrl }] : []),
   ]);
   if (!verified.length) verified.push([text(tr("Доступных материалов недостаточно, чтобы подтвердить детали.", "Даступных матэрыялаў недастаткова, каб пацвердзіць дэталі."))]);
   const openChecks: ReportPart[][] = claims.map(p => [
@@ -100,6 +112,23 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   openChecks.push(...evidence.filter(p => p.kind === "disputed").map(p => [
     text(tr("Оговорка или оспаривание в источнике: ", "Агаворка або аспрэчванне ў крыніцы: ")), ...makeEvidence(p),
   ]));
+  const unresolvedReasons = {
+    unvisited: tr("проверка источника не завершена", "праверка крыніцы не завершаная"),
+    unavailable: tr("содержание источника недоступно", "змест крыніцы недаступны"),
+    unsupported: tr("документ или изображение сохранены ссылкой; содержание не прочитано", "дакумент або выява захаваныя спасылкай; змест не прачытаны"),
+    not_found: tr("соответствующая публикация названного источника не установлена", "адпаведная публікацыя названай крыніцы не ўстаноўленая"),
+    ambiguous: tr("найдено несколько подходящих публикаций; точная не установлена", "знойдзена некалькі прыдатных публікацый; дакладная не ўстаноўленая"),
+    candidate_only: tr("автор или издатель совпадает, но точная исходная публикация не доказана", "аўтар або выдавец супадае, але дакладная зыходная публікацыя не даказаная"),
+    budget: tr("проверка остановлена по бюджету времени, страниц или запросов", "праверка спыненая паводле бюджэту часу, старонак або запытаў"),
+    cycle: tr("взаимные ссылки не устанавливают начало цепочки", "узаемныя спасылкі не вызначаюць пачатак ланцуга"),
+  };
+  for (const source of provenance?.unresolved ?? []) {
+    const from = byId.get(source.fromId);
+    if (!from) continue;
+    openChecks.push([link(from), text(" — " + (source.name || source.url || tr("предшественник", "папярэднік")) + ": " + unresolvedReasons[source.reason]),
+      ...(source.url ? [{ text: tr(" · Открыть ссылку", " · Адкрыць спасылку"), url: source.url }] : []),
+      text(" · «" + source.evidence + "»")]);
+  }
   if (unavailable || undated) openChecks.push([text(tr(
     `Доступны только метаданные для ${unavailable} публикаций. Дата не подтверждена у ${undated}.`,
     `Даступныя толькі метаданыя для ${unavailable} публікацый. Дата не пацверджаная ў ${undated}.`))]);
@@ -107,6 +136,7 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
   for (const entry of failures) {
     const reason = entry.issue === "redirect_home" ? tr("ссылка ведёт на главную", "спасылка вядзе на галоўную")
       : entry.issue === "timeout" ? tr("истекло время загрузки", "скончыўся час загрузкі")
+      : entry.issue === "unsupported" ? tr("содержание документа не прочитано", "змест дакумента не прачытаны")
       : tr("страница недоступна", "старонка недаступная");
     openChecks.push([link(entry, entry.title), text(" · " + reason)]);
   }
@@ -118,6 +148,28 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
     const referenced = entries.filter((entry) => cited.has(entry.id)).slice(0, 4);
     conclusions.push([text(tr("По прямым ссылкам установлена цепочка с участием ", "Паводле прамых спасылак вызначаны ланцуг з удзелам ")),
       ...referenced.flatMap((entry, i) => [...(i ? [text(", ")] : []), link(entry)]), text(".")]);
+  }
+  const basisLabel = (basis: "attribution" | "link" | "named") => basis === "attribution"
+    ? tr("Явная атрибуция", "Яўная атрыбуцыя") : basis === "named"
+      ? tr("Сопоставление названного источника", "Супастаўленне названай крыніцы")
+      : tr("Ссылка в тексте; заимствование не доказано", "Спасылка ў тэксце; запазычанне не даказанае");
+  const edgeParts = (edge: typeof edges[number]): ReportPart[] => {
+    const target = byId.get(edge.toId);
+    if (!target) return [];
+    return [text(basisLabel(edge.basis) + ": "), link(target), text(" — «" + edge.evidence + "»"),
+      ...(edge.identityEvidence ? [text(" · " + tr("Автор или издатель", "Аўтар або выдавец") + ": " + edge.identityEvidence)] : []),
+      ...(edge.targetPublishedLater ? [text(" · " + tr("Источник датирован позднее ссылающейся публикации; время появления ссылки не установлено.",
+        "Крыніца датаваная пазней за публікацыю, якая спасылаецца; час з'яўлення спасылкі не ўстаноўлены."))] : [])];
+  };
+  if (provenance) {
+    for (const edge of edges.slice(0, 12)) {
+      const from = byId.get(edge.fromId);
+      if (from) conclusions.push([link(from), text(" — "), ...edgeParts(edge)]);
+    }
+    const terminal = provenance.terminalIds.map(id => byId.get(id)).filter((entry): entry is EventEntry => Boolean(entry));
+    if (terminal.length) conclusions.push([text(tr("Последние найденные звенья проверенных цепочек: ", "Апошнія знойдзеныя звёны правераных ланцугоў: ")),
+      ...terminal.flatMap((entry, index) => [...(index ? [text(", ")] : []), link(entry)]),
+      text(tr(". Отсутствие дальнейшей атрибуции не устанавливает автора исходных сведений.", ". Адсутнасць далейшай атрыбуцыі не вызначае аўтара зыходных звестак."))]);
   }
   if (!conclusions.length) conclusions.push([text(tr("Первоисточник и цепочка распространения требуют проверки.", "Першакрыніца і ланцуг распаўсюджання патрабуюць праверкі."))]);
   return {
@@ -137,7 +189,9 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
           [...(entry.country && /^[A-Z]{2}$/.test(entry.country) ? [text(country(entry.country) + " · ")] : []), link(entry)],
           [text(describe(entry))],
           [link(entry, entry.title), ...(selected.has(entry.id) ? [text(" · " + tr("Источник утверждает: ", "Крыніца сцвярджае: ") + "«" + selected.get(entry.id) + "»")] : [])],
-          entry.citations.length ? entry.citations.flatMap((citation, index) => {
+          provenance && edges.some(edge => edge.fromId === entry.id) ? edges.filter(edge => edge.fromId === entry.id)
+            .flatMap((edge, index) => [...(index ? [text(" · ")] : []), ...edgeParts(edge)])
+          : entry.citations.length ? entry.citations.flatMap((citation, index) => {
             const source = byId.get(citation.sourceId);
             return source ? [...(index ? [text(" · ")] : []), link(source), text(" — «" + citation.evidence + "»")] : [];
           }) : [text(entry.originKind === "official" ? tr("Канал ведомства или официальный сайт", "Канал ведамства або афіцыйны сайт")
@@ -154,7 +208,8 @@ export function makeEventReport(run: EventRun, locale: Locale): EventReport {
         headers: [tr("Издание", "Выданне"), tr("Публикация", "Публікацыя"), tr("Дата и время", "Дата і час"), tr("Примечание", "Заўвага")],
         widths: [17, 37, 18, 28],
         rows: entries.map((entry) => [[link(entry)], [link(entry, entry.title)], dates(entry),
-          [text([describe(entry), access(entry), entry.publicationEvidence].filter(Boolean).join(" · "))]]),
+          [text([describe(entry), access(entry), entry.publicationEvidence].filter(Boolean).join(" · ")),
+            ...(entry.feedUrl ? [{ text: tr(" · Лента издателя", " · Стужка выдаўца"), url: entry.feedUrl }] : [])]]),
       } },
     ],
   };
