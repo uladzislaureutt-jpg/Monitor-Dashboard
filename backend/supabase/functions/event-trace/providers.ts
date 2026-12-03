@@ -1,6 +1,7 @@
-import { metadataPage, plain, publicArticleUrl, readPage, readTelegramFeed, readTelegramPost, redirectedToHome, telegramFeedKey, telegramPostKey, type Candidate, type Page, type Window } from "./core.ts";
+import { metadataPage, plain, publicArticleUrl, publicSourceUrl, readPage, readTelegramFeed, readTelegramPost, redirectedToHome, telegramFeedKey, telegramPostKey, type Candidate, type Page, type Window } from "./core.ts";
 
 import { downloadHtml, type Progress } from "./transport.ts";
+import { publisherFeeds, readPublisherFeed } from "./feeds.ts";
 
 const tavilyEndpoint = "https://api.tavily.com/search";
 const brightEndpoint = "https://mcp.brightdata.com/mcp";
@@ -134,6 +135,7 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
   const signal = deadlineSignal(deadline, 6500);
   const progress: Progress = { phase: "dns" };
   const result = (page: Page): Page => ({ ...page, transport: { ...progress, milliseconds: Date.now() - start } });
+  if (/\.(?:pdf|png|jpe?g|webp)$/i.test(new URL(candidate.url).pathname)) return result(metadataPage(candidate, "unsupported"));
   const post = telegramPostKey(candidate.url);
   let bestPost: Page | null = null;
   function parse<T>(operation: () => T): T | null {
@@ -142,14 +144,15 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
     try { return operation(); }
     finally { budget?.record(performance.now() - began); }
   }
-  async function download(target: string) {
-    let url = publicArticleUrl(target);
+  async function download(target: string, kind: "html" | "feed" = "html") {
+    let url = publicSourceUrl(target);
     for (let hop = 0; hop < 4 && url && !signal.aborted; hop++) {
       const current = new URL(url);
-      const reply = await downloadHtml(current, signal, progress);
+      if (/\.(?:pdf|png|jpe?g|webp)$/i.test(current.pathname)) return { url, html: "", resource: true };
+      const reply = await downloadHtml(current, signal, progress, kind);
       if (!reply) return null;
       if (reply.status >= 300 && reply.status < 400) {
-        url = publicArticleUrl(reply.headers.get("location"), url);
+        url = publicSourceUrl(reply.headers.get("location"), url);
         continue;
       }
       return { url, html: reply.html };
@@ -171,10 +174,21 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
       return result(bestPost || metadataPage(candidate, signal.aborted ? "timeout" : "unavailable"));
     }
     const page = await download(candidate.url);
+    if (page && "resource" in page) return result(metadataPage({ ...candidate, url: page.url }, "unsupported"));
     if (page && redirectedToHome(candidate.url, page.url)) return result(metadataPage(candidate, "redirect_home"));
-    if (page?.html) {
-      const article = parse(() => telegramFeedKey(candidate.url) ? readTelegramFeed(page.html, candidate.url, candidate)
-        : readPage(page.html, page.url, candidate, budget?.allowReadability()));
+    if (page) {
+      const article = page.html ? parse(() => telegramFeedKey(candidate.url) ? readTelegramFeed(page.html, candidate.url, candidate)
+        : readPage(page.html, page.url, candidate, budget?.allowReadability())) : null;
+      if (article && (article.access === "readable" || article.paywalled || article.listing)) return result(article);
+      const feeds = parse(() => publisherFeeds(page.html, candidate.url)) ?? [];
+      for (const feed of feeds.slice(0, 1)) {
+        if (signal.aborted) break;
+        try {
+          const reply = await download(feed, "feed");
+          const entry = reply?.html ? parse(() => readPublisherFeed(reply.html, reply.url, candidate)) : null;
+          if (entry && entry.access !== "metadata") return result(entry);
+        } catch { /* Retain the original page and explicit incomplete-access status. */ }
+      }
       if (article) return result(article);
     }
   } catch { /* Keep the search card and its original URL. */ }

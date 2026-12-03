@@ -1,9 +1,13 @@
 name: Build Monitor Dashboard Windows x64
+run-name: "Windows installer · ${{ github.workflow }} · ${{ github.head_ref || github.ref_name }}"
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'scripts/ci-scope.py'
+      - 'scripts/ci-scope.json'
+      - 'tests/test_ci_scope.py'
       - 'src/components/LNewsAssistant.tsx'
       - 'src/views/ArchiveView.tsx'
       - 'src/views/EventTraceView.tsx'
@@ -11,15 +15,51 @@ on:
       - 'src-tauri/migrations/0008_l_monitor_run_identity.sql'
       - 'src-tauri/src/importer.rs'
       - 'src-tauri/src/db.rs'
+      - 'src-tauri/src/operator_seed.rs'
+      - 'src-tauri/seed/**'
+      - 'distribution/operator/**'
+      - 'scripts/package-operator.ps1'
       - '.github/workflows/build-windows.yml'
   push:
     branches: [main]
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    name: Scope — build-windows.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate CI routing policy
+        run: python3 -m unittest discover -s tests -p test_ci_scope.py
+      - name: Compare inputs with the last successful check
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-scope.py build-windows.yml
+      - name: Save frozen verification inputs
+        if: steps.scope.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.scope.outputs.artifact }}
+          path: .ci-proof/checkpoint.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   build-windows:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -37,8 +77,13 @@ jobs:
         with:
           toolchain: stable-x86_64-pc-windows-msvc
 
+      - name: Cache Rust dependencies and compiled objects
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build frontend
         run: npm run build
@@ -85,3 +130,15 @@ jobs:
           name: monitor-dashboard-windows-x64
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+      - name: Package installer, verified archive and operator instructions
+        shell: pwsh
+        run: ./scripts/package-operator.ps1
+
+      - name: Upload complete operator kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-operator-kit-windows-x64
+          path: dist-operator/*.zip
+          if-no-files-found: error
+          compression-level: 0

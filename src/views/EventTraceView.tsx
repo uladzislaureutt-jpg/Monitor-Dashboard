@@ -145,6 +145,7 @@ export function EventTraceView() {
     clear_unavailable: be ? "Ачысціць можна завершанае заданне." : "Очистить можно завершённую задачу.",
   };
   const warnings: string[] = (result?.warnings || []).map((warning) => {
+    if (warning === "origin_unresolved") return be ? "Праверка паходжання не завершаная. Нявырашаныя звёны прыведзеныя ў справаздачы." : "Проверка происхождения не завершена. Неразрешённые звенья приведены в отчёте.";
     if (warning === "deadline") return be ? "Час пошуку скончыўся. Паказаны сабраныя матэрыялы." : "Время поиска истекло. Показаны собранные материалы.";
     if (warning === "summary_unavailable") return be ? "Рэзюмэ недаступнае. Храналогія захаваная." : "Резюме недоступно. Хронология сохранена.";
     if (warning === "bright_unavailable") return be ? "Рэзервовы пошук Bright Data спрацаваў часткова." : "Резервный поиск Bright Data сработал частично.";

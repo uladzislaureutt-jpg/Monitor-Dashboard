@@ -93,7 +93,9 @@ function lintEditorialText(text: string): EditorialLintIssue[] {
 export function ReportView() {
   const { locale } = useI18n();
   const report = useReportWorkspace();
-  const isLMonitor = desktopApi.activeMonitorKey() === "lukashenko";
+  const reportMonitorKey = desktopApi.activeMonitorKey();
+  const isWorldTrends = reportMonitorKey === "world_trends";
+  const isLMonitor = reportMonitorKey === "lukashenko" || isWorldTrends;
   const [activeUid, setActiveUid] = useState<string | null>(report.items[0]?.documentUid ?? null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -424,7 +426,7 @@ export function ReportView() {
     setError(""); setStatus("");
     const path = await save({
       title: tx.export,
-      defaultPath: isLMonitor
+      defaultPath: isWorldTrends ? `World News Trends_${safeFilenameDate(report.date)}.docx` : isLMonitor
         ? `Дополнения в обзор СМИ_${safeFilenameDate(report.date)}.docx`
         : `Обзор_критических_материалов_${safeFilenameDate(report.date)}.docx`,
       filters: [{ name: "Word DOCX", extensions: ["docx"] }],
@@ -437,7 +439,7 @@ export function ReportView() {
         title: item.title,
         text: item.editorialText.trim() || item.sourceText.trim() || item.title,
         url: item.url,
-      })), isLMonitor ? "lukashenko" : "social_economic");
+      })), reportMonitorKey);
       report.markExported();
       setStatus(tx.saved);
     } catch (reason) { setError(String(reason)); }

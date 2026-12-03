@@ -39,11 +39,17 @@ pub fn l_monitor_aliases(urls: &[String]) -> Vec<String> {
     static RBC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^/(?:(?:rus|ukr|eng)/)?(news/[^/]+-[0-9]{10}\.html)(?:/amp)?$").unwrap());
     static FONTANKA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/\d{4}/\d{2}/\d{2}/\d+/comments$").unwrap());
     static TAGESSPIEGEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)-([0-9]{6,12})\.html$").unwrap());
+    static CNN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^/20[0-9]{2}/[0-9]{2}/[0-9]{2}/(?:world|politics|europe)/[a-z0-9-]+$").unwrap());
+    static DIGI24: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-([0-9]{6,12})$").unwrap());
+    static TERAZ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/([0-9]{5,12})-clanok\.html$").unwrap());
     let mut aliases = Vec::new();
     for value in urls {
         let Ok(mut url) = Url::parse(&url_key(value)) else { continue };
         let path = url.path();
         let edition = match url.host_str() {
+            Some("digi24.ro" | "m.digi24.ro") => DIGI24.captures(path).map(|m| format!("edition:digi24.ro:{}", &m[1])),
+            Some("teraz.sk") => TERAZ.captures(path).map(|m| format!("edition:teraz.sk:{}", &m[1])),
+            Some("cnn.com" | "edition.cnn.com" | "lite.cnn.com") if CNN.is_match(path) => Some(format!("edition:cnn.com:{path}")),
             Some("tagesspiegel.de") if !path.to_lowercase().contains("/liveblog/") => TAGESSPIEGEL.captures(path).map(|m| format!("edition:tagesspiegel.de:{}", &m[1])),
             Some("tsn.ua") => TSN.captures(path).map(|m| format!("edition:tsn.ua:{}", &m[1])),
             Some("pravda.com.ua") => PRAVDA.captures(path).map(|m| format!("edition:pravda.com.ua:{}", &m[1])),
@@ -110,7 +116,7 @@ pub fn reconcile_l_monitor_identity(conn: &Connection) -> Result<(), String> {
         let eligible = members.iter().all(|index| rows[*index].8);
         let both_feeds = indexes.iter().any(|index| !rows[*index].5) && indexes.iter().any(|index| rows[*index].6);
         let winner = members[0];
-        let verified_article = key.starts_with("edition:tagesspiegel.de:");
+        let verified_article = key.starts_with("edition:tagesspiegel.de:") || key.starts_with("edition:cnn.com:") || key.starts_with("edition:digi24.ro:") || key.starts_with("edition:teraz.sk:");
         if eligible && (both_feeds || verified_article) {
             for &index in &members[1..] {
                 let (old_item, old_document, old_uid, old_url, ..) = &rows[index];
@@ -188,8 +194,9 @@ pub fn merge_collector_duplicates(
     duplicate_uids: &[serde_json::Value],
 ) -> Result<(), String> {
     let keys: Vec<_> = urls.iter().map(|url| url_key(url)).collect();
+    let world: bool = conn.query_row("SELECT monitor_key='world_trends' FROM monitors WHERE id=?1",[monitor_id],|r|r.get(0)).map_err(|e|e.to_string())?;
     for uid in duplicate_uids.iter().filter_map(serde_json::Value::as_str) {
-        if !uid.starts_with("lapi_") {
+        if !(if world { uid.starts_with("wt-doc:") } else { uid.starts_with("lapi_") }) {
             continue;
         }
         let row: Option<(i64, i64, String, String)> = conn.query_row(
@@ -204,6 +211,11 @@ pub fn merge_collector_duplicates(
         let Some((old_item, old_document, old_url, old_uid)) = row else { continue; };
         if !keys.contains(&url_key(&old_url)) {
             continue;
+        }
+        if world {
+            let same_source:bool=conn.query_row("SELECT a.source_id=b.source_id FROM documents a,documents b WHERE a.id=?1 AND b.id=?2",params![document_id,old_document],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !same_source { continue; }
+            conn.execute("UPDATE world_trend_snapshots SET document_ids_json=(SELECT json_group_array(v) FROM (SELECT DISTINCT CASE WHEN value=?2 THEN ?1 ELSE value END AS v FROM json_each(document_ids_json))) WHERE run_id IN (SELECT id FROM runs WHERE monitor_id=?3) AND EXISTS(SELECT 1 FROM json_each(document_ids_json) WHERE value=?2)",params![document_id,old_document,monitor_id]).map_err(|e|e.to_string())?;
         }
         merge_document(conn, item_id, document_id, old_item, old_document, &old_uid, &old_url)?;
         if uid != old_uid {

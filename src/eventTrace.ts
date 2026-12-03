@@ -1,13 +1,18 @@
+import type { ReportedClaim } from "../backend/supabase/functions/event-trace/safety.ts";
+import type { Provenance, SourceMention } from "../backend/supabase/functions/event-trace/attribution.ts";
 import { ensureWorkroomSession, loadWorkroomConfig, loadWorkroomSession } from "./workroom";
 
 export type EventEntry = {
   id: string; url: string; title: string; publisher: string; excerpt: string;
+  text?: string; authors?: string[]; sourceMentions?: SourceMention[];
+  publicationKind?: "article" | "blog" | "document" | "social" | "unknown";
   published: string | null; updated: string | null; outsideWindow: boolean;
   access: "readable" | "lead" | "metadata";
   publicationEvidence?: string;
   updateEvidence?: string;
-  extraction?: "html" | "readability" | "telegram";
-  issue?: "redirect_home" | "timeout" | "unavailable";
+  extraction?: "html" | "readability" | "telegram" | "feed";
+  feedUrl?: string;
+  issue?: "redirect_home" | "timeout" | "unavailable" | "unsupported";
   originKind?: "official" | "media";
   country?: string;
   namedSources?: string[];
@@ -28,6 +33,9 @@ export type EventTraceResult = {
   };
   warnings: string[];
   summary: string | null;
+  evidenceVersion?: 2;
+  reportedClaims?: ReportedClaim[];
+  provenance?: Provenance;
   summarySources?: string[];
   observations?: Array<{ sourceId: string; excerpt: string; kind: "statement" | "detail" | "disputed" }>;
   checkedAt?: string;

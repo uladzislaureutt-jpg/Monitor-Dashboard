@@ -49,6 +49,7 @@ fn artifact_prefix(monitor_key: &str) -> Result<&'static str, String> {
     match monitor_key {
         SOCIAL_MONITOR_KEY => Ok("dashboard-bundle-social-"),
         L_MONITOR_KEY => Ok("dashboard-bundle-l-monitor-"),
+        "world_trends" => Ok("dashboard-bundle-world-trends-"),
         _ => Err(format!("Неизвестный ключ мониторинга: {monitor_key}")),
     }
 }
@@ -302,6 +303,8 @@ pub fn sync_github(db_path: &Path, repository: &str, token: &str, monitor_key: &
 struct ServerArtifactList {
     artifacts: Vec<ServerArtifact>,
     latest_remote_run: Option<i64>,
+    #[serde(default)]
+    world_status: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -355,6 +358,36 @@ fn server_post_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(&text).map_err(|e| format!("Сервер синхронизации вернул неожиданный JSON: {e}; body={text}"))
 }
 
+fn world_sync_cache(db_path:&Path)->Result<serde_json::Value,String>{
+    let conn=db::open_database(db_path)?;
+    let mut stmt=conn.prepare("SELECT d.document_uid,json_extract(mi.raw_json,'$.provenance.delivery_sha256'),CASE WHEN d.full_text_quality='FULL_TEXT' AND length(d.full_text)>0 THEN d.full_text_sha256 ELSE NULL END FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' LIMIT 10000").map_err(|e|e.to_string())?;
+    let mut documents=serde_json::Map::new();let mut texts=serde_json::Map::new();
+    let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).map_err(|e|e.to_string())?;
+    for row in rows {let(uid,hash,body)=row.map_err(|e|e.to_string())?;
+        if let Some(hash)=hash {documents.insert(uid.clone(),serde_json::Value::String(hash));}
+        if let Some(hash)=body {texts.insert(uid,serde_json::Value::String(hash));}
+    }
+    Ok(serde_json::json!({"documents":documents,"full_texts":texts}))
+}
+
+fn verified_artifact_key(base_url: &str, monitor_key: &str, artifact_id: u64) -> String {
+    format!("sync.verified-artifact.v1:{base_url}:{monitor_key}:{artifact_id}")
+}
+
+fn server_artifact_unchanged(
+    db_path: &Path, base_url: &str, monitor_key: &str, run_number: i64,
+    artifact_id: u64, existing_runs: &HashSet<i64>,
+) -> Result<bool, String> {
+    // GitHub artifact IDs are immutable. Private storage IDs can keep their ID
+    // after replacement, so their content must continue to be checked.
+    if artifact_id >= STORAGE_FALLBACK_ID_BASE || !existing_runs.contains(&run_number) {
+        return Ok(false);
+    }
+    let expected = format!("{APP_VERSION}:{run_number}");
+    Ok(db::get_app_setting(db_path, &verified_artifact_key(base_url, monitor_key, artifact_id))?
+        .as_deref() == Some(expected.as_str()))
+}
+
 fn sync_server_github(
     db_path: &Path,
     base_url: &str,
@@ -381,6 +414,9 @@ fn sync_server_github(
         serde_json::json!({ "action": "list", "monitor_key": monitor_key, "app_version": APP_VERSION }),
     )?;
 
+    if monitor_key=="world_trends" {
+        if let Some(status)=&payload.world_status {let conn=db::open_database(db_path)?;db::cache_world_status(&conn,status)?;}
+    }
     let mut artifacts: Vec<(i64, ServerArtifact)> = payload.artifacts.into_iter()
         .filter(|artifact| artifact_run_number(&artifact.name, prefix) == Some(artifact.run_number))
         .map(|artifact| (artifact.run_number, artifact))
@@ -414,6 +450,11 @@ fn sync_server_github(
             continue;
         }
 
+        if server_artifact_unchanged(db_path, &base_url, monitor_key, run_number, artifact.id, &existing_runs)? {
+            already_present += 1;
+            continue;
+        }
+
         let download: ServerDownload = match server_post_json(
             &client,
             &base_url,
@@ -424,6 +465,7 @@ fn sync_server_github(
                 "monitor_key": monitor_key,
                 "artifact_id": artifact.id,
                 "app_version": APP_VERSION,
+                "world_cache": if monitor_key=="world_trends" {world_sync_cache(db_path)?} else {serde_json::Value::Null},
             }),
         ) {
             Ok(value) => value,
@@ -473,7 +515,16 @@ fn sync_server_github(
                     skipped_dry_runs.push(run_number);
                     Ok(None)
                 } else {
-                    importer::import_bundle(db_path, &temp_path).map(Some)
+                    let result=importer::import_bundle(db_path, &temp_path);
+                    if monitor_key=="world_trends" && result.as_ref().err().is_some_and(|e|e.contains("WORLD_DELTA_CACHE_MISS")) {
+                        let full:ServerDownload=server_post_json(&client,&base_url,anon_key,access_token,serde_json::json!({"action":"download","monitor_key":monitor_key,"artifact_id":artifact.id,"app_version":APP_VERSION}))?;
+                        if full.artifact_id!=artifact.id||full.run_number!=run_number {return Err("WORLD_RECOVERY_METADATA_MISMATCH".into());}
+                        let bytes=base64::engine::general_purpose::STANDARD.decode(full.zip_base64.as_bytes()).map_err(|e|e.to_string())?;
+                        fs::write(&temp_path,bytes).map_err(|e|e.to_string())?;
+                        let meta=importer::inspect_bundle(&temp_path)?;
+                        if meta.monitor_key!=monitor_key||meta.run_number!=Some(run_number)||meta.dry_run==Some(true){return Err("WORLD_RECOVERY_BUNDLE_MISMATCH".into());}
+                        importer::import_bundle(db_path,&temp_path).map(Some)
+                    } else {result.map(Some)}
                 }
             }
             Err(error) => Err(error),
@@ -482,6 +533,13 @@ fn sync_server_github(
         let _ = fs::remove_file(&temp_path);
         match outcome {
             Ok(Some(result)) => {
+                // Commit the marker only after a fully validated successful
+                // import/hash check. A new app version rechecks it once.
+                if artifact.id < STORAGE_FALLBACK_ID_BASE {
+                    db::set_app_setting(db_path,
+                        &verified_artifact_key(&base_url, monitor_key, artifact.id),
+                        &format!("{APP_VERSION}:{run_number}"))?;
+                }
                 db::clear_sync_status(db_path, monitor_key, run_number)?;
                 if result.status == "imported" || result.status == "replaced" {
                     imported_runs.push(run_number);
@@ -494,10 +552,10 @@ fn sync_server_github(
         }
     }
 
-    let latest_imported_run = db::list_runs(db_path, monitor_key)?
+    let latest_imported_run = db::sync_run_numbers(db_path, monitor_key)?
         .into_iter()
-        .filter(|run| run.monitor_key == monitor_key && run.dry_run != Some(true))
-        .filter_map(|run| run.run_number)
+        .filter(|(_, dry)| !dry)
+        .map(|(number, _)| number)
         .max();
 
     Ok(SyncResult {
@@ -517,6 +575,31 @@ fn sync_server_github(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_artifact_skips_download_only_for_the_same_endpoint_run_and_app_version() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("verified-sync-{}-{nonce}", std::process::id()));
+        let path = dir.join("db.sqlite");
+        db::initialize_database(&path).unwrap();
+        let runs = HashSet::from([17]);
+        let base = "https://project.supabase.co";
+        let key = verified_artifact_key(base, "world_trends", 123);
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 123, &runs).unwrap());
+        db::set_app_setting(&path, &key, &format!("{APP_VERSION}:17")).unwrap();
+        assert!(server_artifact_unchanged(&path, base, "world_trends", 17, 123, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 124, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "lukashenko", 17, 123, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, "https://other.supabase.co", "world_trends", 17, 123, &runs).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 18, 123, &HashSet::from([18])).unwrap());
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 123, &HashSet::new()).unwrap());
+        db::set_app_setting(&path, &key, "previous-version:17").unwrap();
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, 123, &runs).unwrap());
+        let fallback = STORAGE_FALLBACK_ID_BASE + 17;
+        db::set_app_setting(&path, &verified_artifact_key(base, "world_trends", fallback), &format!("{APP_VERSION}:17")).unwrap();
+        assert!(!server_artifact_unchanged(&path, base, "world_trends", 17, fallback, &runs).unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     fn artifact(id: u64, name: &str) -> GitHubArtifact {
         GitHubArtifact {
@@ -623,3 +706,4 @@ pub fn sync_assistant(db_path:&Path,base_url:&str,anon_key:&str,access_token:&st
     }
     Ok(imported)
 }
+

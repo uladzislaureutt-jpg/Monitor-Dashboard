@@ -1,3 +1,5 @@
+import { citationCue, extractSourceMentions, isShareLink, type SourceMention, type Provenance } from "./attribution.ts";
+import type { ReportedClaim } from "./safety.ts";
 import type { TransportStatus } from "./transport.ts";
 import { load } from "npm:cheerio@1.0.0-rc.12";
 import ipaddr from "npm:ipaddr.js@2.2.0";
@@ -12,16 +14,20 @@ const attachment = /\.(?:jpg|jpeg|gif|webp|png|svg|mp[34]|zip|exe|pdf|css|js)$/i
 
 export type Window = { from: string | null; through: string | null };
 export type Candidate = { url: string; title?: string; excerpt?: string };
-type Link = { url: string; label: string; evidence?: string; publishedHint?: string; kind: "citation" | "related" | "reference" };
+export type Link = { url: string; label: string; evidence?: string; publishedHint?: string; kind: "citation" | "source_link" | "related" | "reference" };
 export type Page = {
   url: string; title: string; publisher: string; excerpt: string;
+  text?: string; authors?: string[]; sourceMentions?: SourceMention[];
+  publicationKind?: "article" | "blog" | "document" | "social" | "unknown";
   published: string | null; updated: string | null;
   access: "readable" | "lead" | "metadata";
   links: Link[];
   publicationEvidence?: string;
   updateEvidence?: string;
-  extraction?: "html" | "readability" | "telegram";
-  issue?: "redirect_home" | "timeout" | "unavailable";
+  extraction?: "html" | "readability" | "telegram" | "feed";
+  feedUrl?: string;
+  paywalled?: boolean;
+  issue?: "redirect_home" | "timeout" | "unavailable" | "unsupported";
   originKind?: "official" | "media";
   country?: string;
   namedSources?: string[];
@@ -46,11 +52,14 @@ export type TraceResult = {
   };
   warnings: string[];
   summary: string | null;
+  evidenceVersion?: 2;
+  reportedClaims?: ReportedClaim[];
+  provenance?: Provenance;
   observations?: Array<{ sourceId: string; excerpt: string; kind: "statement" | "detail" | "disputed" }>;
   checkedAt?: string;
 };
 
-export function publicArticleUrl(value: unknown, base?: string): string | null {
+export function publicArticleUrl(value: unknown, base?: string, resource = false): string | null {
   if (typeof value !== "string" || !value || value.length > upperUrlLength) return null;
   try {
     const url = new URL(value, base);
@@ -58,12 +67,14 @@ export function publicArticleUrl(value: unknown, base?: string): string | null {
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.port ||
         !host.includes(".") || host.endsWith(".") || ipaddr.isValid(host) ||
         /(?:^|\.)(?:localhost|local|internal|lan|home|onion|test|example|invalid)$/.test(host) ||
-        attachment.test(url.pathname)) return null;
+        (attachment.test(url.pathname) && !(resource && /\.(?:pdf|png|jpe?g|webp)$/i.test(url.pathname)))) return null;
     url.hash = "";
     for (const key of [...url.searchParams.keys()]) if (trackingKey.test(key)) url.searchParams.delete(key);
     return url.href.length <= upperUrlLength ? url.href : null;
   } catch { return null; }
 }
+
+export function publicSourceUrl(value: unknown, base?: string) { return publicArticleUrl(value, base, true); }
 
 export function publicAddress(address: string): boolean {
   try {
@@ -88,6 +99,8 @@ export function urlKey(value: string): string {
   const post = telegramPostKey(value);
   if (post) return "t.me/" + post;
   const url = new URL(value);
+  for (const key of [...url.searchParams.keys()]) if (trackingKey.test(key) ||
+    (key === "source" && /^rss-/i.test(url.searchParams.get(key) || ""))) url.searchParams.delete(key);
   url.searchParams.sort();
   return url.hostname.replace(/^www\./, "") + url.pathname.replace(/\/+$/, "") + url.search;
 }
@@ -157,7 +170,6 @@ function articleSchema(data: unknown, depth = 0): Record<string, unknown> | null
   return articleSchema(obj["@graph"], depth + 1) || articleSchema(obj.mainEntity, depth + 1);
 }
 
-const citation = /(?:источник\s*:|крыніца\s*:|źródło\s*:|source\s*:|джерело\s*:|according to|reported by|reports?\b|first reported|citing|в сообщении|как сообщает|как пишет|по данным|по сообщению|со ссылкой на|як паведамляе|паводле|d’après|d'apres|d'après|selon|a rapporté|citant|podaje|donosi|według|poinformowa[łl]|ujawni[łl]|informuje|laut |wie .*berichtet|según|segun|secondo|за даними|як повідомляє)/iu;
 const dossier = /(?:dossier|^voir les \d+ publications|all (?:stories|articles|publications)|thematic|related (?:stories|articles)|więcej na temat|все материалы по теме|тематическ[а-я]+ досье)/iu;
 const gated = /(?:subscriber(?:s only| content)|sign in to (?:continue|read)|subscribe to (?:continue|read)|доступно по подписке|dostęp dla subskrybentów|réservé aux abonnés|für abonnenten)/iu;
 
@@ -195,16 +207,16 @@ function numericByline(value: string, host: string): string | null {
     ? publicationDate(`${date}T${match[4]}:00+03:00`) : date;
 }
 
-function articleText(markup: string): string {
-  if (!markup) return "";
+function articleContent(markup: string): { text: string; html: string } | null {
+  if (!markup) return null;
   try {
     // Bound CPU and avoid translating navigation or script data into article text.
     const window = parseHTML(markup.slice(0, 360_000));
     const { document: dom } = window as unknown as { document: ConstructorParameters<typeof Readability>[0] };
     const parsed = new Readability(dom, { charThreshold: 140, maxElemsToParse: 9000, nbTopCandidates: 4 }).parse();
-    const body = plain(parsed?.textContent, 2300);
-    return gated.test(body) ? "" : body;
-  } catch { return ""; }
+    const body = plain(parsed?.textContent, 24000);
+    return gated.test(body) || !parsed ? null : { text: body, html: parsed.content || "" };
+  } catch { return null; }
 }
 
 export function readTelegramPost(markup: string, sourceUrl: string, candidate: Candidate): Page | null {
@@ -213,7 +225,8 @@ export function readTelegramPost(markup: string, sourceUrl: string, candidate: C
   const $ = load(markup);
   const post = $("[data-post]").filter((_, node) => $(node).attr("data-post")?.toLowerCase() === id).first();
   const message = post.find(".tgme_widget_message_text").first();
-  const excerpt = plain(message.text(), 2300);
+  const text = plain(message.text(), 24000);
+  const excerpt = plain(text, 2300);
   if (!excerpt) return null;
   const time = post.find("time[datetime]").first().attr("datetime");
   // An album caption may be inside its selected post while its date is in the enclosing message.
@@ -224,14 +237,16 @@ export function readTelegramPost(markup: string, sourceUrl: string, candidate: C
   const published = publicationDate(time || outerTime);
   const links = message.find("a[href]").slice(0, 20).toArray().flatMap((node): Link[] => {
     const anchor = $(node);
-    const url = publicArticleUrl(anchor.attr("href"), sourceUrl);
+    const url = publicSourceUrl(anchor.attr("href"), sourceUrl);
     const label = plain(anchor.text(), 140);
     if (!url || !label || urlKey(url) === urlKey(sourceUrl)) return [];
-    return /читать подробнее|читайте подробнее|падрабязней|read more/i.test(label) ? [{ url, label, kind: "related" }] : [];
+    const offset = text.indexOf(label);
+    const evidence = plain(offset >= 0 ? text.slice(Math.max(0, offset - 130), offset + label.length + 130) : label, 350);
+    return [{ url, label, evidence, kind: isShareLink(url) ? "reference" : citationCue.test(evidence) ? "citation" : "source_link" }];
   });
   const publisher = plain(post.find(".tgme_widget_message_owner_name").first().text(), 90) || "@" + id.split("/")[0];
-  return { url: "https://t.me/" + id, title: plain(candidate.title || excerpt, 150), publisher, excerpt, published,
-    updated: null, access: "readable", links, extraction: "telegram",
+  return { url: "https://t.me/" + id, title: plain(candidate.title || excerpt, 150), publisher, excerpt, text, authors: [publisher], sourceMentions: extractSourceMentions(text), published,
+    updated: null, access: "readable", links, extraction: "telegram", publicationKind: "social",
     ...(published ? { publicationEvidence: "Telegram · datetime" } : {}), ...classifications(sourceUrl) };
 }
 
@@ -300,42 +315,55 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
   const metaUpdated = [schema?.dateModified, meta("article:modified_time"), meta("dateModified"),
     body.find('time[itemprop="dateModified"]').first().attr("datetime")].map(publicationDate).find(Boolean);
   const updated = metaUpdated ?? dateLabels.map((text) => visibleDate(text, "updated")).find(Boolean) ?? null;
-  const paragraphs = body.find("h2,h3,h4,h5,p").slice(0, 35).map((_, element) => plain($(element).text(), 550)).get();
-  const originalText = plain(paragraphs.join(" "), 2300);
+  const paragraphs = body.find("h2,h3,h4,h5,p").slice(0, 120).map((_, element) => plain($(element).text(), 2400)).get();
+  const loose = !paragraphs.length ? body.clone() : null;
+  loose?.find("h1,header,time").remove();
+  const originalText = plain(paragraphs.join(" ") || loose?.text() || "", 24000);
   const lead = plain(meta("og:description") || meta("description") || candidate.excerpt);
   const paywall = schema?.isAccessibleForFree === false || schema?.isAccessibleForFree === "false" || gated.test(originalText);
-  const fallback = readability && !paywall && originalText.length < 1300 ? articleText(cleanMarkup) : "";
-  const extracted = fallback.length >= Math.max(260, originalText.length + 120);
-  const bodyText = extracted ? fallback : originalText;
+  const fallback = readability && !paywall && originalText.length < 1300 ? articleContent(cleanMarkup) : null;
+  const extracted = (fallback?.text.length ?? 0) >= Math.max(260, originalText.length + 120);
+  const bodyText = extracted ? fallback!.text : originalText;
   const access = paywall ? lead || bodyText ? "lead" : "metadata"
     : bodyText.length >= 260 ? "readable" : lead || bodyText ? "lead" : "metadata";
   const links: Link[] = [];
   const seen = new Set<string>();
-  const anchors = (main.length ? main : body.length ? body : $("body")).find("a[href]").slice(0, 450).toArray();
+  const linkDom = extracted && fallback?.html ? load(fallback.html) : $;
+  const scope = extracted ? linkDom.root() : main.length ? main : body.length ? body : $("body");
+  const anchors = scope.find("a[href]").slice(0, 450).toArray();
   for (const anchor of anchors) {
-    const ref = $(anchor);
-    const link = publicArticleUrl(ref.attr("href"), fetchedUrl);
+    const ref = linkDom(anchor);
+    const link = publicSourceUrl(ref.attr("href"), fetchedUrl);
     const label = plain(ref.text(), 180);
     if (!link || !label || urlKey(link) === urlKey(url)) continue;
-    const container = ref.closest("p,li,blockquote,.source,.entry-source");
+    const closest = ref.closest("p,li,blockquote,.source,.entry-source");
+    const container = closest.length ? closest : ref.parent();
     const context = plain(container.text(), 5000);
     const offset = context.toLowerCase().indexOf(label.toLowerCase());
     const snippet = offset >= 0 ? context.slice(Math.max(0, offset - 115), offset + label.length + 110) : "";
     const sameSite = new URL(link).hostname.replace(/^www\./, "") === new URL(url).hostname.replace(/^www\./, "");
     const parentText = plain(ref.parent().text(), 180);
-    const articleAnchor = !article.length || ref.closest("article").get(0) === article.get(0);
-    const type = articleAnchor && snippet && citation.test(snippet) ? "citation"
-      : sameSite && (dossier.test(label) || dossier.test(parentText)) ? "related" : "reference";
+    const articleAnchor = extracted || !article.length || ref.closest("article").get(0) === article.get(0);
+    const type = isShareLink(link) ? "reference" : articleAnchor && snippet && citationCue.test(snippet) ? "citation"
+      : sameSite && (dossier.test(label) || dossier.test(parentText)) ? "related"
+      : articleAnchor && snippet && (!sameSite || /исходн|первоисточ|original|read more|читать подробнее/iu.test(label)) ? "source_link" : "reference";
     if (seen.has(urlKey(link) + ":" + type)) continue;
     seen.add(urlKey(link) + ":" + type);
-    links.push({ url: link, label, kind: type, ...(type === "citation" ? { evidence: plain(snippet, 300) } : {}) });
+    links.push({ url: link, label, kind: type, ...((type === "citation" || type === "source_link") ? { evidence: plain(snippet, 350) } : {}) });
   }
-  const namedSources = paragraphs.map((text) => text.match(/^(?:источник|крыніца|źródło|source|джерело)\s*:\s*(.{3,100})$/iu)?.[1])
-    .filter((text): text is string => Boolean(text)).slice(0, 5);
+  const sourceMentions = extractSourceMentions(bodyText || lead);
+  const namedSources = sourceMentions.map(source => source.name);
+  const rawAuthors = Array.isArray(schema?.author) ? schema.author : schema?.author ? [schema.author] : [];
+  const authors = [...new Set([...rawAuthors.map(author => typeof author === "string" ? author :
+    author && typeof author === "object" ? plain((author as { name?: unknown }).name, 100) : ""),
+    plain(meta("author"), 100)].filter(Boolean))].slice(0, 8);
+  const schemaKinds = JSON.stringify(schema?.["@type"] || "");
+  const publicationKind = /BlogPosting/i.test(schemaKinds) ? "blog" : /Report|PressRelease/i.test(schemaKinds) ? "document"
+    : /Article/i.test(schemaKinds) ? "article" : "unknown";
   return { url, title: title || publisher, publisher, excerpt: access === "lead" ? lead || bodyText.slice(0, 420)
     : plain(bodyText || lead, 1700), published, updated, access, links, extraction: extracted ? "readability" : "html",
     publicationEvidence: publishedFrom, updateEvidence: updated ? metaUpdated ? "Метаданные статьи" : "Отметка об обновлении" : undefined,
-    namedSources, ...classifications(url) };
+    text: paywall ? lead : bodyText, paywalled: paywall || undefined, sourceMentions, authors, publicationKind, namedSources, ...classifications(url) };
 }
 
 export function timeline(pages: Page[], resolved: Map<string, string>, window: Window): Pick<TraceResult, "entries" | "earliestId" | "citedSourceIds"> {
@@ -363,5 +391,5 @@ export function timeline(pages: Page[], resolved: Map<string, string>, window: W
     });
     return { ...page, id, outsideWindow: outsideWindow(page.published), citations };
   });
-  return { entries, earliestId: entries.find((entry) => entry.published && !entry.outsideWindow)?.id ?? null, citedSourceIds: [...cited] };
+  return { entries, earliestId: entries.find((entry) => entry.published && entry.access !== "metadata" && !entry.outsideWindow)?.id ?? null, citedSourceIds: [...cited] };
 }

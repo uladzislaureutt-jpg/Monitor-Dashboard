@@ -4,6 +4,8 @@ import { useI18n } from "../i18n";
 import { useMonitorAccess } from "../access";
 import { LNewsAssistant } from "../components/LNewsAssistant";
 import { desktopApi } from "../api";
+import { WorldSourceCatalog } from "../components/WorldSourceCatalog";
+import { WorldBudgetPanel } from "../components/WorldBudgetPanel";
 import { AdminNotebook } from "../components/AdminNotebook";
 import { adminAccessAction, getAdminSnapshot, loadWorkroomConfig, publishDashboardFallback } from "../workroom";
 
@@ -129,7 +131,7 @@ export function DataView({
       {adminError && <div className="notice error">{adminError}</div>}
       <div className="admin-access-grid">
         <div className="admin-access-block"><h4>{atx.pending}</h4>{(adminSnapshot?.requests.filter((item) => item.status === "pending").length ?? 0) === 0 ? <p className="muted">{atx.noRequests}</p> : adminSnapshot?.requests.filter((item) => item.status === "pending").map((item) => <div className="admin-request-row" key={item.id}><div><b>{item.displayName}</b><span>{item.email} · {item.locale.toUpperCase()}</span></div><div><button className="primary-button small-button" disabled={adminBusy} onClick={() => adminAction({ action: "review_request", request_id: item.id, decision: "approved" })}>{atx.approve}</button><button className="ghost-button small-button" disabled={adminBusy} onClick={() => adminAction({ action: "review_request", request_id: item.id, decision: "rejected" })}>{atx.reject}</button><button className="text-danger small-button" disabled={adminBusy} onClick={() => { if (window.confirm(atx.deleteRequestConfirm)) void adminAction({ action: "delete_request", request_id: item.id }); }}>{atx.delete}</button></div></div>)}</div>
-        <div className="admin-access-block"><h4>{atx.monitors}</h4>{adminSnapshot?.monitors.map((item) => <div className="admin-monitor-row" key={item.monitorKey}><div><b>{item.monitorKey === "social_economic" ? "SEP-Monitor" : item.monitorKey === "lukashenko" ? "L-Monitor" : item.monitorKey === "w_review" ? "W-Review" : item.monitorKey === "event_trace" ? (be ? "Падзея" : "Событие") : item.monitorKey === "tiktok" ? (be ? "Сеткі" : "Сети") : item.monitorKey}</b><span>{item.enabled ? atx.works : atx.maintenance}</span></div><label className="toggle-label"><input type="checkbox" checked={item.enabled} disabled={adminBusy} onChange={(e) => adminAction({ action: "set_monitor", monitor_key: item.monitorKey, enabled: e.target.checked, maintenance_message_ru: item.maintenanceMessageRu, maintenance_message_be: item.maintenanceMessageBe })} /><span>{item.enabled ? atx.works : atx.maintenance}</span></label></div>)}</div>
+        <div className="admin-access-block"><h4>{atx.monitors}</h4>{adminSnapshot?.monitors.map((item) => <div className="admin-monitor-row" key={item.monitorKey}><div><b>{item.monitorKey === "social_economic" ? "SEP-Monitor" : item.monitorKey === "lukashenko" ? "L-Monitor" : item.monitorKey === "world_trends" ? "World Trends" : item.monitorKey === "w_review" ? "W-Review" : item.monitorKey === "event_trace" ? (be ? "Падзея" : "Событие") : item.monitorKey === "tiktok" ? (be ? "Сеткі" : "Сети") : item.monitorKey}</b><span>{item.enabled ? atx.works : atx.maintenance}</span></div><label className="toggle-label"><input type="checkbox" checked={item.enabled} disabled={adminBusy} onChange={(e) => adminAction({ action: "set_monitor", monitor_key: item.monitorKey, enabled: e.target.checked, maintenance_message_ru: item.maintenanceMessageRu, maintenance_message_be: item.maintenanceMessageBe })} /><span>{item.enabled ? atx.works : atx.maintenance}</span></label></div>)}</div>
       </div>
       <div className="admin-user-list"><h4>{atx.users}</h4><p className="admin-user-access-note">{be ? "Персанальныя правы можна задаваць загадзя. Яны дзейнічаюць толькі калі адпаведны маніторынг глабальна ўключаны вышэй." : "Персональные права можно назначать заранее. Они действуют только когда соответствующий мониторинг глобально включён выше."}</p>{adminSnapshot?.users.map((item) => {
         const monitorItems = adminSnapshot.monitors;
@@ -140,7 +142,7 @@ export function DataView({
               ? <span className="muted">{be ? "Усе маніторынгі" : "Все мониторинги"}</span>
               : monitorItems.map((monitor) => {
                   const granted = adminSnapshot.userMonitors.find((entry) => entry.userId === item.id && entry.monitorKey === monitor.monitorKey)?.enabled === true;
-                  const label = monitor.monitorKey === "social_economic" ? "SEP" : monitor.monitorKey === "lukashenko" ? "L" : monitor.monitorKey === "w_review" ? "W-Review" : monitor.monitorKey === "event_trace" ? (be ? "Падзея" : "Событие") : monitor.monitorKey === "tiktok" ? (be ? "Сеткі" : "Сети") : monitor.monitorKey;
+                  const label = monitor.monitorKey === "social_economic" ? "SEP" : monitor.monitorKey === "lukashenko" ? "L" : monitor.monitorKey === "world_trends" ? "World Trends" : monitor.monitorKey === "w_review" ? "W-Review" : monitor.monitorKey === "event_trace" ? (be ? "Падзея" : "Событие") : monitor.monitorKey === "tiktok" ? (be ? "Сеткі" : "Сети") : monitor.monitorKey;
                   return <label key={monitor.monitorKey} title={!monitor.enabled ? (be ? "Маніторынг глабальна адключаны" : "Мониторинг глобально отключён") : ""}>
                     <input
                       type="checkbox"
@@ -159,6 +161,7 @@ export function DataView({
       })}</div>
     </section>}
     <section className="hero data-hero"><div><div className="eyebrow">{t("data.eyebrow")}</div><h2>{t("data.title")}</h2><p>{t("data.subtitle")}</p></div><button className="import-button" onClick={onImport} disabled={busy}>{busy ? t("data.importing") : t("data.import")}</button></section>
+    {monitorKey === "world_trends" && <WorldBudgetPanel refreshToken={`${syncBusy}:${latest?.id??''}`} />}
     {monitorKey === "social_economic" && access.profile.isAdmin && <section className="panel">
       <div className="panel-head"><div><h3>{be ? "Рэзервовая дастаўка праз Supabase" : "Резервная доставка через Supabase"}</h3>
         <p>{be ? "Калі GitHub Actions не сабраў бандл, апублікуйце правераны ZIP у прыватнае сховішча для аўтаматычнай сінхранізацыі карыстальнікаў."
@@ -188,7 +191,7 @@ export function DataView({
       <div className="sync-note">{t("data.syncNote")}</div>
     </section>
     {monitorKey === "lukashenko" && <LNewsAssistant importedRuns={runs} onSync={() => onSyncNow(form)} syncBusy={syncBusy} />}
-    <section className="kpi-grid"><article className="kpi"><strong>{stats?.runs ?? "—"}</strong><span>{t("data.importedRuns")}</span></article><article className="kpi"><strong>{stats?.documents ?? "—"}</strong><span>{t("data.uniquePublications")}</span></article><article className="kpi"><strong>{stats?.sources ?? "—"}</strong><span>{t("data.sources")}</span></article><article className="kpi"><strong>{productionRuns}</strong><span>{t("data.productionRuns")}</span></article><article className="kpi"><strong>{latest?.collector ? `П${latest.collectorAssistantId ?? 1} · #${latest.collectorNumber}` : latest?.runNumber ?? "—"}</strong><span>{t("data.latestRun")}</span></article></section>
+    <section className="kpi-grid"><article className="kpi"><strong>{stats?.runs ?? "—"}</strong><span>{t("data.importedRuns")}</span></article><article className="kpi"><strong>{stats?.documents ?? "—"}</strong><span>{t("data.uniquePublications")}</span></article><article className="kpi"><strong>{stats?.sources ?? "—"}</strong><span>{t("data.sources")}</span></article><article className="kpi"><strong>{productionRuns}</strong><span>{t("data.productionRuns")}</span></article><article className="kpi"><strong>{latest?.collector === "api_assistant" ? (latest.collectorAssistantId===3?`YE · #${latest.collectorNumber}`:`П${latest.collectorAssistantId ?? 1} · #${latest.collectorNumber}`) : latest?.runNumber ?? "—"}</strong><span>{t("data.latestRun")}</span></article></section>
     <section className="panel">
       <div className="panel-head">
         <div>
@@ -200,12 +203,13 @@ export function DataView({
       <div className="table-wrap"><table>
         <thead><tr><th>{t("data.run")}</th><th>{t("data.mode")}</th><th>{t("data.start")}</th><th>{t("data.publications")}</th><th>{t("data.sourcesCol")}</th><th>{t("data.imported")}</th></tr></thead>
         <tbody>{recentRuns.length === 0 ? <tr><td colSpan={6} className="empty">{t("data.noBundles")}</td></tr> : recentRuns.map((run) => <tr key={run.id}>
-          <td><b>{run.collector ? `Помощник ${run.collectorAssistantId ?? 1} #${run.collectorNumber ?? "—"}` : `GitHub #${run.runNumber ?? "—"}`}</b><small>{run.monitorKey === "social_economic" ? t("data.monitorSocial") : run.monitorName}</small></td>
+          <td><b>{run.collector === "api_assistant" ? `${run.collectorAssistantId===3?"Yesterday's Express":`Помощник ${run.collectorAssistantId ?? 1}`} #${run.collectorNumber ?? "—"}` : `GitHub #${run.runNumber ?? "—"}`}</b><small>{run.monitorKey === "social_economic" ? t("data.monitorSocial") : run.monitorName}</small></td>
           <td><span className={`mode mode-${run.dryRun === true ? "dry" : run.dryRun === false ? "prod" : "unknown"}`}>{formatMode(run.dryRun)}</span></td>
           <td>{formatDate(run.startedAt)}</td><td>{run.publications}</td><td>{run.sourcesInCoverage}</td><td>{formatDate(run.importedAt)}</td>
         </tr>)}</tbody>
       </table></div>
     </section>
+    {monitorKey === "world_trends" && <WorldSourceCatalog />}
     <section className="panel db-path">
       <span>{t("data.sqliteShared")}</span><code title={stats?.databasePath}>{stats?.databasePath ?? t("status.initializing")}</code>
       {stats?.databasePath && <details className="sync-note">
