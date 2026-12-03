@@ -70,4 +70,4 @@ jobs:
         with:
           deno-version: v2.9.6
       - name: Check backend types and replay provider responses without paid calls
-        run: deno test --no-config --node-modules-dir=none --allow-env --allow-net backend/supabase/functions/event-trace/trace.test.ts
+        run: deno test --no-config --node-modules-dir=none --allow-env --allow-net backend/supabase/functions/event-trace/*.test.ts

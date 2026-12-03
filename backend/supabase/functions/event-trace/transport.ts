@@ -45,7 +45,7 @@ async function connect(addresses: string[], port: number, signal: AbortSignal) {
   throw new Error("no_public_address");
 }
 
-export async function readReply(connection: Pick<Deno.Conn, "read">, progress: Progress) {
+export async function readReply(connection: Pick<Deno.Conn, "read">, progress: Progress, kind: "html" | "feed" = "html") {
   let eof = false;
   let complete = false;
   let size = 0;
@@ -64,7 +64,8 @@ export async function readReply(connection: Pick<Deno.Conn, "read">, progress: P
       if (/^(?:location|content-type|content-encoding)$/i.test(name)) headers.append(name, value.headers[index + 1]);
     }
     const encoding = headers.get("content-encoding");
-    if (status < 200 || status >= 300 || !/html/i.test(headers.get("content-type") || "") ||
+    const allowed = kind === "feed" ? /xml|rss|atom/i : /html/i;
+    if (status < 200 || status >= 300 || !allowed.test(headers.get("content-type") || "") ||
         (encoding && encoding.toLowerCase() !== "identity")) {
       complete = true;
       return 1;
@@ -98,7 +99,7 @@ export async function readReply(connection: Pick<Deno.Conn, "read">, progress: P
   return { status, headers, html: parts.join("") + decode.decode() };
 }
 
-export async function downloadHtml(url: URL, signal: AbortSignal, progress: Progress) {
+export async function downloadHtml(url: URL, signal: AbortSignal, progress: Progress, kind: "html" | "feed" = "html") {
   progress.phase = "dns";
   delete progress.status;
   delete progress.error;
@@ -125,10 +126,10 @@ export async function downloadHtml(url: URL, signal: AbortSignal, progress: Prog
     progress.phase = "headers";
     const request = new TextEncoder().encode(
       `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nUser-Agent: Monitor-Event/1.0\r\n` +
-      "Accept: text/html,application/xhtml+xml\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+      `Accept: ${kind === "feed" ? "application/rss+xml,application/atom+xml,application/xml,text/xml" : "text/html,application/xhtml+xml"}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n`,
     );
     for (let offset = 0; offset < request.length;) offset += await connection.write(request.subarray(offset));
-    return await readReply(connection, progress);
+    return await readReply(connection, progress, kind);
   } catch (error) {
     if (!signal.aborted) {
       progress.error = progress.phase === "tls"

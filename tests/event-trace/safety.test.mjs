@@ -111,3 +111,41 @@ test("directly cited predecessors remain available even with generic headings", 
 test("tracking parameters do not hide the supplied source in a legacy saved report", () => {
   assert.deepEqual(safeEntries(failedEntries, url + "?utm_source=telegram").map(source => source.id), ["S01"]);
 });
+
+test("provenance reports distinguish a hyperlink, a named-source candidate, and exact attribution", () => {
+  const run = structuredClone(failedRun);
+  run.result.evidenceVersion = 2;
+  run.result.entries = [entry(), entry({ id: "S04", url: "https://bridge.example.org/notice", publisher: "Bridge Watch", publicationKind: "blog" })];
+  run.result.provenance = { status: "partial", terminalIds: ["S04"],
+    edges: [{ fromId: "S01", toId: "S04", basis: "link", evidence: "A plain source link" },
+      { fromId: "S01", toId: "S04", basis: "named", evidence: "According to Bridge Watch", identityEvidence: "Bridge Watch", targetPublishedLater: true }],
+    unresolved: [{ fromId: "S01", name: "Bridge Watch", evidence: "According to Bridge Watch", reason: "candidate_only" }] };
+  const report = makeEventReport(run, "ru");
+  const provenance = body(report.sections[2].table.rows[0][4]);
+  assert.match(provenance, /заимствование не доказано/);
+  assert.match(provenance, /Сопоставление названного источника/);
+  assert.match(provenance, /датирован позднее/);
+  assert.match(body(report.sections[4]), /точная исходная публикация не доказана/);
+  assert.match(body(report.sections[2].table.rows[1][2]), /Публикация в блоге/);
+  assert.doesNotMatch(body(report.sections[2].table.rows[1][2]), /редакции/);
+});
+
+test("publisher feed evidence remains clickable in facts and the source registry", () => {
+  const run = structuredClone(failedRun);
+  run.result.evidenceVersion = 2;
+  run.result.entries = [entry({ feedUrl: "https://publisher.example.org/feed", extraction: "feed" })];
+  const report = makeEventReport(run, "ru");
+  assert.ok(report.sections[1].paragraphs.flat().some(part => part.url === "https://publisher.example.org/feed"));
+  assert.ok(report.sections.at(-1).table.rows[0][3].some(part => part.url === "https://publisher.example.org/feed"));
+});
+
+test("source claims may use the retained article text beyond the lead without becoming confirmed facts", () => {
+  const run = structuredClone(failedRun);
+  run.result.evidenceVersion = 2;
+  run.result.entries = [entry({ excerpt: "An introductory lead.", text: "An introductory lead. " + quote })];
+  run.result.reportedClaims = [{ sourceId: "S01", excerpt: quote, status: "source_statement" }];
+  run.result.observations = [];
+  const report = makeEventReport(run, "ru");
+  assert.match(body(report.sections[4]), /Энди, мы/);
+  assert.doesNotMatch(body(report.sections[1]), /Энди, мы/);
+});

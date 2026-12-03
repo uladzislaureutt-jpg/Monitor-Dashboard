@@ -53,10 +53,10 @@ function namedGroups(task: string) {
     .filter(group => group.length).map(group => group.map(nameKey));
 }
 
-export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = []) {
+export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = [], options: { ignorePlace?: boolean } = {}) {
   const required = locations.filter(place => place.test(task));
   const leadText = excerpt.slice(0, 550);
-  if (required.length && !required.some(place => place.test(title)) &&
+  if (!options.ignorePlace && required.length && !required.some(place => place.test(title)) &&
       (conflictsWithPlace(title, task) || !required.some(place => place.test(leadText)))) return false;
   // A broad generated query must not replace the participants of the actual task.
   const names = namedGroups(task);
@@ -76,6 +76,7 @@ export function matchesEvent(title: string, excerpt: string, task: string, varia
 
 export type EvidenceEntry = {
   id: string; url: string; title: string; excerpt: string; publisher: string;
+  text?: string;
   access: "readable" | "lead" | "metadata"; published: string | null; outsideWindow: boolean;
   citations: Array<{ sourceId: string; evidence: string }>;
 };
@@ -119,7 +120,7 @@ export function sourceStatements(value: unknown, entries: EvidenceEntry[]): Repo
     const source = entries.find(entry => entry.id === item.sourceId);
     const excerpt = typeof item.excerpt === "string" ? item.excerpt.replace(/\s+/gu, " ").trim() : "";
     if (!source || source.outsideWindow || source.access === "metadata" || excerpt.length < 35 || excerpt.length > 190 ||
-        !source.excerpt.replace(/\s+/gu, " ").includes(excerpt) || used.has(source.id + excerpt)) return [];
+        !(source.text || source.excerpt).replace(/\s+/gu, " ").includes(excerpt) || used.has(source.id + excerpt)) return [];
     used.add(source.id + excerpt);
     return [{ sourceId: source.id, excerpt, status: "source_statement" as const }];
   }).slice(0, 6);
