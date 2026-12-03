@@ -1,7 +1,14 @@
 name: L-Monitor API collector checks
+run-name: "CI · ${{ github.workflow }} · ${{ github.head_ref || github.ref_name }}"
 on:
+  push:
+    branches: [main]
+    paths: ['backend/supabase/functions/l-news-collector/**', 'backend/supabase/functions/monitor-sync/**', 'tests/fixtures/**', '.github/workflows/l-news-pilot.yml']
   pull_request:
     paths:
+      - 'scripts/ci-scope.py'
+      - 'scripts/ci-scope.json'
+      - 'tests/test_ci_scope.py'
       - 'backend/supabase/functions/l-news-collector/**'
       - 'backend/supabase/functions/monitor-sync/**'
       - 'src-tauri/migrations/**'
@@ -10,29 +17,79 @@ on:
       - '.github/workflows/l-news-pilot.yml'
       - 'src/components/LNewsAssistant.tsx'
       - 'tests/ui/**'
+      - 'tests/fixtures/**'
+      - 'backend/supabase/functions/l-newsdata-audit/**'
+      - '.github/workflows/l-news-collector-checks.yml'
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    name: Scope — l-news-pilot.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate CI routing policy
+        run: python3 -m unittest discover -s tests -p test_ci_scope.py
+      - name: Compare inputs with the last successful check
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-scope.py l-news-pilot.yml
+      - name: Save frozen verification inputs
+        if: steps.scope.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.scope.outputs.artifact }}
+          path: .ci-proof/checkpoint.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   collector:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: denoland/setup-deno@v2
         with:
-          deno-version: v2.x
-      - run: deno check --node-modules-dir=auto backend/supabase/functions/l-news-collector/index.ts
-      - run: deno test --node-modules-dir=auto --allow-env --allow-read backend/supabase/functions/l-news-collector/
-      - run: deno check --node-modules-dir=auto backend/supabase/functions/monitor-sync/index.ts
-      - run: deno test --node-modules-dir=auto backend/supabase/functions/monitor-sync/
+          deno-version: v2.9.6
+      - name: Check server modules once, without installing frontend packages
+        shell: bash
+        run: |
+          CI_TEST_ROOT="$RUNNER_TEMP/l-news-contracts"
+          mkdir -p "$CI_TEST_ROOT/backend/supabase" "$CI_TEST_ROOT/tests"
+          cp -R backend/supabase/functions "$CI_TEST_ROOT/backend/supabase/"
+          cp -R tests/fixtures "$CI_TEST_ROOT/tests/"
+          cd "$CI_TEST_ROOT"
+          deno check --no-config --node-modules-dir=auto backend/supabase/functions/l-news-collector/index.ts
+          deno test --no-config --node-modules-dir=auto --allow-env --allow-read backend/supabase/functions/l-news-collector/
+          deno check --no-config --node-modules-dir=auto backend/supabase/functions/monitor-sync/index.ts
+          deno test --no-config --node-modules-dir=auto --allow-env --allow-read backend/supabase/functions/monitor-sync/
   importer:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests/importer-harness -> target
       - run: cargo test --locked --manifest-path tests/importer-harness/Cargo.toml
 
   assistant-ui:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +97,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm install
+      - run: npm ci
       - run: npm install --no-save playwright@1.57.0
       - name: Check both assistant panels
         env:

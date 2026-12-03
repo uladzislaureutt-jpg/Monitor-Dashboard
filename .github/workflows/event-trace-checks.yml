@@ -1,8 +1,12 @@
 name: Event trace safety
+run-name: "CI · ${{ github.workflow }} · ${{ github.head_ref || github.ref_name }}"
 
 on:
   pull_request:
     paths:
+      - 'scripts/ci-scope.py'
+      - 'scripts/ci-scope.json'
+      - 'tests/test_ci_scope.py'
       - 'backend/supabase/functions/event-trace/**'
       - 'src/eventReport.ts'
       - 'src/eventTrace.ts'
@@ -13,9 +17,41 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    name: Scope — event-trace-checks.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate CI routing policy
+        run: python3 -m unittest discover -s tests -p test_ci_scope.py
+      - name: Compare inputs with the last successful check
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-scope.py event-trace-checks.yml
+      - name: Save frozen verification inputs
+        if: steps.scope.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.scope.outputs.artifact }}
+          path: .ci-proof/checkpoint.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   safety:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
