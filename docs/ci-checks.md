@@ -36,3 +36,13 @@ outside the frontend package tree. The duplicate assistant workflow was removed.
 Rust dependency/object caching is enabled for Windows and importer builds.
 Existing installer artifacts, monitoring schedules and news API limits retain
 their existing policies. Only the small CI proof artifacts expire after 7 days.
+
+## Verification
+
+On 3 December 2026, the full six-workflow baseline passed. A subsequent change
+confined to collector documentation reran the collector checks while reusing
+the five unrelated suites. The Windows scope completed in 11 seconds and
+skipped installer compilation; the original full Windows run took about
+6.5 minutes. Routing regressions also cover failed/cancelled histories, changed
+bases, renamed/deleted inputs, authorization-safe artifact redirects and
+preservation of the original full verification's timestamp and artifact link.
