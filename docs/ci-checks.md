@@ -15,6 +15,9 @@ An unchanged fingerprint can reuse a successful check of the same PR/base from
 the previous 24 hours. Cancelled/failed runs are never reused. Missing history,
 expired metadata, changed dependencies, policy changes or a changed base cause
 the full checks to run. Manual and main-branch integration runs always run.
+Skipped workflows preserve the original full verification's timestamp and run
+link; they cannot renew its 24-hour lifetime. The scope summary links directly
+to that full run, including its installer artifacts when applicable.
 
 The scope artifact is uploaded before functional jobs, but only a workflow
 that eventually completed successfully is eligible for reuse. GitHub's mutable

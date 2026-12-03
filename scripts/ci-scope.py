@@ -124,7 +124,7 @@ class GitHub:
             return json.loads(archive.read(entry))
 
 
-def decision(event_name, current, config, load_prior):
+def decision(event_name, current, config, load_prior, now=None):
     if event_name != 'pull_request':
         return True, 'manual_or_integration_run'
     if not current.get('base') or not current.get('pr'):
@@ -132,10 +132,25 @@ def decision(event_name, current, config, load_prior):
     try:
         prior = load_prior()
         if prior is not None and reusable(current, prior):
+            if type(prior.get('verified_run_id')) is not int or prior['verified_run_id'] <= 0:
+                return True, 'missing_full_run_provenance'
+            try:
+                checked = dt.datetime.fromisoformat(prior['verified_at'].replace('Z', '+00:00'))
+                age = (now or dt.datetime.now(dt.timezone.utc)) - checked
+                if not dt.timedelta(0) <= age <= dt.timedelta(hours=config['max_age_hours']):
+                    return True, 'full_verification_expired'
+            except (KeyError, TypeError, ValueError):
+                return True, 'missing_full_run_provenance'
             return False, 'identical_inputs_previously_passed'
         return True, 'new_or_changed_inputs'
     except Exception:
         return True, 'history_unavailable_run_tests'
+
+
+def verification_origin(run, prior, run_id, now):
+    if run:
+        return {'verified_run_id': int(run_id), 'verified_at': now.isoformat()}
+    return {k: prior[k] for k in ('verified_run_id', 'verified_at')}
 
 
 def main():
@@ -144,13 +159,17 @@ def main():
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     current = proof(config, workflow, event, os.environ['GITHUB_SHA'], tree_rows())
     artifact_name = 'ci-proof-' + workflow.removesuffix('.yml')
+    previous = None
     def load_prior():
+        nonlocal previous
         github = GitHub(os.environ['GITHUB_REPOSITORY'], os.environ['GH_TOKEN'])
         branch = urllib.parse.quote(event['pull_request']['head']['ref'], safe='')
         history = github.json('/actions/runs?event=pull_request&status=success&per_page=100&branch=' + branch)
         run = candidate(history['workflow_runs'], workflow, current['pr'], dt.datetime.now(dt.timezone.utc), config['max_age_hours'])
-        return github.checkpoint(run, artifact_name) if run else None
+        previous = github.checkpoint(run, artifact_name) if run else None
+        return previous
     run, reason = decision(os.environ['GITHUB_EVENT_NAME'], current, config, load_prior)
+    current.update(verification_origin(run, previous, os.environ['GITHUB_RUN_ID'], dt.datetime.now(dt.timezone.utc)))
     Path('.ci-proof').mkdir(exist_ok=True)
     Path('.ci-proof/checkpoint.json').write_text(json.dumps(current))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
@@ -161,6 +180,8 @@ def main():
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
             out.write(message + '\n')
+            out.write('\nFull verification and build artifacts: https://github.com/' + os.environ['GITHUB_REPOSITORY'] +
+                      '/actions/runs/' + str(current['verified_run_id']) + '\n')
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "max_age_hours": 24,
   "common": ["scripts/ci-scope.py", "scripts/ci-scope.json", "tests/test_ci_scope.py", ".gitattributes", ".npmrc", ".cargo/**", "rust-toolchain*", "deno.json", "deno.jsonc", "deno.lock"],
   "frontend": ["package.json", "package-lock.json", "tsconfig*.json", "vite.config.*", "scripts/prepare-readability.mjs", "scripts/check-release-version.mjs"],

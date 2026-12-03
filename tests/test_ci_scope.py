@@ -63,7 +63,21 @@ class Scope(unittest.TestCase):
 
     def test_successful_unchanged_inputs_may_reuse(self):
         current=self.current()
-        self.assertEqual(scope.decision('pull_request',current,CONFIG,lambda:current),(False,'identical_inputs_previously_passed'))
+        prior={**current,'verified_run_id':17,'verified_at':dt.datetime.now(dt.timezone.utc).isoformat()}
+        self.assertEqual(scope.decision('pull_request',current,CONFIG,lambda:prior),(False,'identical_inputs_previously_passed'))
+
+    def test_skipped_workflows_do_not_refresh_the_full_test_timestamp_or_build_link(self):
+        now=dt.datetime(2026,12,3,8,tzinfo=dt.timezone.utc)
+        original={**self.current(),'verified_run_id':17,'verified_at':'2026-12-02T07:59:00Z'}
+        copied=scope.verification_origin(False,original,99,now)
+        self.assertEqual(copied['verified_run_id'],17)
+        self.assertEqual(copied['verified_at'],original['verified_at'])
+        self.assertEqual(scope.decision('pull_request',self.current(),CONFIG,lambda:original,now),(True,'full_verification_expired'))
+
+    def test_old_proofs_without_actual_full_run_provenance_force_new_checks(self):
+        self.assertTrue(scope.decision('pull_request',self.current(),CONFIG,lambda:self.current())[0])
+        stamp=scope.verification_origin(True,None,101,dt.datetime(2026,12,3,8,tzinfo=dt.timezone.utc))
+        self.assertEqual(stamp,{'verified_run_id':101,'verified_at':'2026-12-03T08:00:00+00:00'})
 
     def test_unavailable_or_missing_history_executes_checks(self):
         def broken():raise RuntimeError('network')
