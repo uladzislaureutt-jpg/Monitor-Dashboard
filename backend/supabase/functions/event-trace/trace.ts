@@ -118,9 +118,12 @@ export async function trace(input: TraceInput,
     allowReadability: () => parseMillis < 720,
     record: (milliseconds: number) => { parseMillis += milliseconds; },
   };
-  type InputCandidate = Candidate & { linked?: boolean; supplied?: boolean; indexed?: boolean };
+  type InputCandidate = Candidate & { linked?: boolean; referenced?: boolean; supplied?: boolean; indexed?: boolean };
+  let lastSavedChecked = 0;
+  let lastSavedAt = Date.now();
 
   function snapshot(): TraceResult & { summarySources: string[] } {
+    for (let pass = 0; pass < MAX_PAGES && collectNamed(); pass++) { /* Close cached source associations before assigning IDs. */ }
     const evidence = timeline([...pages.values()], resolved, input.window);
     const pageByUrl = new Map([...pages.values()].map(page => [urlKey(page.url), page]));
     const provenance = provenanceGraph(evidence.entries.map(entry => {
@@ -142,6 +145,12 @@ export async function trace(input: TraceInput,
       warnings: [...warnings], summary, summarySources, evidenceVersion: 2, provenance,
       reportedClaims: sourceStatements(observations, evidence.entries),
       observations: observations.filter(item => item.kind === "disputed"), checkedAt: new Date().toISOString() };
+  }
+  async function saveSources(force = false) {
+    if (!force && checked - lastSavedChecked < 3 && Date.now() - lastSavedAt < 5000) return;
+    await checkpoint("sources", snapshot());
+    lastSavedChecked = checked;
+    lastSavedAt = Date.now();
   }
   async function searchTavily(query: string, domains?: string[], predecessor = false) {
     if (search.tavily >= tavilyLimit || deadline - Date.now() < 4000) return [];
@@ -177,6 +186,10 @@ export async function trace(input: TraceInput,
   }
   function remember(requested: string, page: Page) {
     const key = urlKey(page.url);
+    rejectedLinks.delete(requested);
+    rejectedLinks.delete(key);
+    unmatched.delete(requested);
+    unmatched.delete(key);
     resolved.set(requested, key);
     seen.add(key);
     const old = pages.get(key);
@@ -189,12 +202,12 @@ export async function trace(input: TraceInput,
   async function open(candidates: InputCandidate[], max: number) {
     const selected: InputCandidate[] = [];
     for (const candidate of candidates) {
-      const url = candidate.linked ? publicSourceUrl(candidate.url) : publicArticleUrl(candidate.url);
+      const url = (candidate.linked || candidate.referenced) ? publicSourceUrl(candidate.url) : publicArticleUrl(candidate.url);
       if (!url) continue;
       const key = urlKey(url);
       if (seen.has(key)) {
-        const page = candidate.linked ? unmatched.get(key) : undefined;
-        if (page && !conflictsWithPlace(page.title, topic)) {
+        const page = candidate.linked || candidate.referenced ? unmatched.get(key) : undefined;
+        if (page && !conflictsWithPlace(page.title, topic) && (candidate.linked || pageMatches(page, candidate.referenced))) {
           unmatched.delete(key);
           remember(key, page);
         }
@@ -226,17 +239,19 @@ export async function trace(input: TraceInput,
           return;
         }
         if (!candidate.supplied && (conflictsWithPlace(page.title, topic) ||
-            (!candidate.linked && page.published && !insideWindow(page.published)))) {
+            (!candidate.linked && !candidate.referenced && page.published && !insideWindow(page.published)))) {
           rejectedLinks.add(requested); return;
         }
         if (!candidate.supplied && !candidate.linked && (page.access === "metadata" || !page.excerpt)) return;
-        if (candidate.linked || pageMatches(page)) remember(requested, page);
+        if (candidate.linked || pageMatches(page, candidate.referenced)) remember(requested, page);
         else { unmatched.set(requested, page); rejectedLinks.add(requested); }
       }));
     }
   }
-  function pageMatches(page: Page) {
-    return matchesEvent(page.title, page.excerpt, topic, variants) || [...pages.values()].some(seed =>
+  function pageMatches(page: Page, contextual = false) {
+    return matchesEvent(page.title, page.excerpt, topic, variants) || (contextual && [...pages.values()].some(seed =>
+      urls.some(url => (resolved.get(urlKey(url)) || urlKey(url)) === urlKey(seed.url)) &&
+      matchesEvent(page.title, page.excerpt, (seed.text || seed.excerpt).slice(0, 5000), variants, { ignorePlace: true }))) || [...pages.values()].some(seed =>
       hasSharedPassage(seed.text || seed.excerpt, page.text || page.excerpt));
   }
   function collectNamed() {
@@ -250,12 +265,13 @@ export async function trace(input: TraceInput,
       });
       const key = urlKey(page.url) + ":" + mention.name.toLocaleLowerCase();
       if (covered) { named.delete(key); continue; }
-      if (!named.has(key)) named.set(key, { from: urlKey(page.url), mention });
+      if (!named.has(key)) named.set(key, { from: urlKey(page.url), mention,
+        ...(mention.searchable === false ? { attempted: true, reason: "unnamed" as const } : {}) });
     }
     let admitted = false;
     for (const source of named.values()) {
       const candidates = [...new Map([...inspected.values()].filter(page => page.access !== "metadata" && urlKey(page.url) !== source.from &&
-        sourceIdentity(source.mention, page) && pageMatches(page)).map(page => [urlKey(page.url), page])).values()];
+        sourceIdentity(source.mention, page) && pageMatches(page, true)).map(page => [urlKey(page.url), page])).values()];
       if (candidates.length === 1) {
         const target = candidates[0];
         if (!pages.has(urlKey(target.url))) { remember(urlKey(target.url), target); admitted = true; }
@@ -273,30 +289,35 @@ export async function trace(input: TraceInput,
   }
   async function expandSources(resolveNames: boolean) {
     while (deadline - Date.now() > 4000 && seen.size < MAX_PAGES && parseBudget.allow()) {
-      const links: InputCandidate[] = [...pages.values()].flatMap(page => page.links)
-        .filter(link => link.kind !== "reference" && (!seen.has(urlKey(link.url)) ||
-          (link.kind === "citation" && unmatched.has(urlKey(link.url)) && !conflictsWithPlace(unmatched.get(urlKey(link.url))!.title, topic))))
-        .sort((a, b) => Number(b.kind === "citation") - Number(a.kind === "citation"))
-        .map(link => ({ url: link.url, title: link.label, linked: link.kind === "citation" || /\.(?:pdf|png|jpe?g|webp)$/i.test(new URL(link.url).pathname) }));
-      links.push(...[...discoveredPosts.values()].filter(candidate => !seen.has(urlKey(candidate.url))).map(candidate => ({ ...candidate, linked: false })));
-      if (links.length) { await open(links, 3); continue; }
       if (collectNamed()) continue;
-      if (!resolveNames) break;
+      const available = [...pages.values()].flatMap(page => page.links)
+        .filter(link => link.kind !== "reference" && (!seen.has(urlKey(link.url)) ||
+          (unmatched.has(urlKey(link.url)) && !conflictsWithPlace(unmatched.get(urlKey(link.url))!.title, topic) &&
+            (link.kind === "citation" || pageMatches(unmatched.get(urlKey(link.url))!, link.kind === "source_link")))));
+      const candidate = (link: typeof available[number]): InputCandidate => ({ url: link.url, title: link.label,
+        linked: link.kind === "citation" || /\.(?:pdf|png|jpe?g|webp)$/i.test(new URL(link.url).pathname),
+        referenced: link.kind === "source_link" });
+      const explicit = available.filter(link => link.kind === "citation");
+      if (explicit.length) { await open(explicit.map(candidate), 3); await saveSources(); continue; }
       const task = [...named.values()].find(source => !source.target && !source.attempted);
-      if (!task) break;
-      if (search.tavily >= tavilyLimit) {
-        for (const source of named.values()) if (!source.target && !source.attempted) source.reason = "budget";
-        break;
+      if (task && !resolveNames) break;
+      if (task && search.tavily < tavilyLimit) {
+        task.attempted = true;
+        const from = pages.get(task.from)!;
+        const query = plain(`${task.mention.name} ${compactQuery(from.title || topic)}`, 280);
+        if (!sourceQueries.has(query)) {
+          sourceQueries.add(query);
+          await open((await searchTavily(query, undefined, true)).map(hit => ({ ...hit, referenced: true })), 3);
+        }
+        collectNamed();
+        await saveSources();
+        continue;
       }
-      task.attempted = true;
-      const from = pages.get(task.from)!;
-      const query = plain(`${task.mention.name} ${compactQuery(from.title || topic)}`, 280);
-      if (!sourceQueries.has(query)) {
-        sourceQueries.add(query);
-        const hits = await searchTavily(query, undefined, true);
-        await open(hits, 3);
-      }
-      collectNamed();
+      if (task) for (const source of named.values()) if (!source.target && !source.attempted) source.reason = "budget";
+      const other: InputCandidate[] = available.sort((a, b) => Number(b.kind === "source_link") - Number(a.kind === "source_link")).map(candidate);
+      other.push(...[...discoveredPosts.values()].filter(row => !seen.has(urlKey(row.url))));
+      if (other.length) { await open(other, 3); await saveSources(); continue; }
+      break;
     }
     collectNamed();
   }
@@ -319,6 +340,7 @@ export async function trace(input: TraceInput,
   const base = cleanTask || seedTitle;
   topic = base;
   const compact = compactQuery(base);
+  if (urls.length) await saveSources(true);
   const statedDate = /\b\d{4}\b|\b\d{1,2}[./]\d{1,2}\b/u.test(compact);
   const newsEnabled = adapters.newscatcherConfigured?.() === true;
   await expandSources(false);
@@ -355,7 +377,7 @@ export async function trace(input: TraceInput,
   await expandSources(true);
   await checkpoint("sources", snapshot());
   if ((!tracedKnownLinks() || coverage() < 3) && base && deadline - Date.now() > 13_000 && seen.size < MAX_PAGES && parseBudget.allow()) {
-    const unresolved = snapshot().provenance?.unresolved.find(source => source.name || source.url);
+    const unresolved = snapshot().provenance?.unresolved.find(source => source.reason !== "unnamed" && (source.name || source.url));
     const focused = plain([unresolved?.name, unresolved?.url, compactQuery(base), "original source"].filter(Boolean).join(" "), 280);
     await open(rankSearch(await searchTavily(focused), topic, variants, country), 2);
     await expandSources(true);

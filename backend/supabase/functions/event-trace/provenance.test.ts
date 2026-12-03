@@ -41,6 +41,42 @@ Deno.test("a reporter role and quoted employer do not replace the reporter's nam
   equal(sourceIdentity({ name: "Aster Press", evidence: "According to Aster Press" }, { publisher: "Other Press", url: root }), null);
 });
 
+Deno.test("a joint attribution keeps both named predecessors", () => {
+  equal(extractSourceMentions("According to Aster Press and Bridge Watch, the notice was published.").map(source => source.name), ["Aster Press", "Bridge Watch"]);
+});
+
+Deno.test("unnamed source descriptions remain unresolved without consuming targeted search calls", async () => {
+  const pages = new Map([[root, page(root, "District News", "<p>According to witnesses, a warehouse fire in Harbor District led to an evacuation.</p>")]]);
+  const queries: string[] = [];
+  const result = await trace(input, async () => {}, adapters(pages, query => { queries.push(query); return []; }));
+  ok(result.provenance?.unresolved.some(source => source.reason === "unnamed"));
+  equal(queries.some(query => query.startsWith("witnesses ")), false);
+});
+
+Deno.test("named predecessors are checked before a long list of ordinary external links", async () => {
+  const target = "https://bridge.example.org/notice";
+  const links = Array.from({ length: 23 }, (_, i) => `<p>Additional reading <a href="https://other${i}.example.org/read">background ${i}</a>.</p>`).join("");
+  const pages = new Map([[root, page(root, "District News", "<p>According to Bridge Watch, a warehouse fire in Harbor District led to an evacuation.</p>" + links)],
+    [target, page(target, "Bridge Watch", "<p>Warehouse fire in Harbor District: evacuation notice.</p>")]]);
+  const opened: string[] = [];
+  const a = adapters(pages, query => query.includes("Bridge Watch") ? [{ url: target }] : []);
+  await trace(input, async () => {}, { ...a, openArticle: async candidate => { opened.push(candidate.url); return a.openArticle(candidate); } });
+  equal(opened[1], target);
+});
+
+Deno.test("a generic social heading uses its event context for foreign predecessor links", async () => {
+  const target = "https://blog.example.org/transcript";
+  const seed = page(root, "Observer", `<p>МОСКВА. Елена Морозова и Иван Петров обсудили международный саммит.</p><p><a href="${target}">document</a></p>`);
+  seed.title = "Документ";
+  const source = page(target, "Blog", "<p>Elena Morozova and Ivan Petrov discussed the international summit.</p>");
+  source.title = "Elena Morozova and Ivan Petrov summit transcript";
+  const result = await trace(input, async () => {}, { ...adapters(new Map([[root, seed], [target, source]])),
+    eventModel: async () => ({ queries: ["Elena Morozova Ivan Petrov summit transcript"] }),
+  });
+  ok(result.entries.some(entry => entry.url === target));
+  ok(result.provenance?.edges.some(edge => edge.basis === "link"));
+});
+
 Deno.test("Telegram retains a plain external article link with exact evidence", () => {
   const post = "https://t.me/harbor_observer/42";
   const article = "https://blog.example.org/original";
@@ -69,8 +105,9 @@ Deno.test("the source queue follows a chain longer than two fixed passes before 
   const pages = new Map(urls.map((url, index) => [url, page(url, `Bulletin ${index}`,
     index < urls.length - 1 ? `<p>According to <a href="${urls[index + 1]}">Bulletin ${index + 1}</a>, the original evacuation notice was published.</p>` : "<p>Original warehouse evacuation notice for Harbor District.</p>", `2026-12-02T0${9 - index}:00:00Z`)]));
   const events: string[] = [];
+  const saved: number[] = [];
   const a = adapters(pages);
-  const result = await trace(input, async () => {}, { ...a,
+  const result = await trace(input, async (_stage, checkpoint) => { saved.push(checkpoint.entries.length); }, { ...a,
     tavily: async () => { events.push("search"); return []; },
     openArticle: async candidate => { events.push(candidate.url); return a.openArticle(candidate); },
   });
@@ -78,6 +115,7 @@ Deno.test("the source queue follows a chain longer than two fixed passes before 
   equal(result.provenance?.edges.length, 5);
   equal(result.provenance?.unresolved.length, 0);
   ok(events.indexOf(urls[5]) < events.indexOf("search"));
+  ok(saved.some(size => size > 1 && size < 6));
 });
 
 Deno.test("a named source without a link is resolved by publisher identity and event content", async () => {
@@ -94,6 +132,37 @@ Deno.test("a named source without a link is resolved by publisher identity and e
   equal(result.entries.find(entry => entry.url === root)?.citations, []);
   ok(queries[0].includes("Bridge Watch"));
   ok(result.search.tavily <= 5);
+  ok(result.provenance?.unresolved.some(source => source.reason === "candidate_only"));
+});
+
+Deno.test("a predecessor discovered after the targeted search is matched without repeating the download", async () => {
+  const target = "https://bridge.example.org/late-found";
+  const pages = new Map([[root, page(root, "District News", "<p>According to Bridge Watch, a warehouse fire in Harbor District led to evacuation.</p>")],
+    [target, page(target, "Bridge Watch", "<p>Warehouse fire in Harbor District: evacuation notice.</p>")]]);
+  const opened: string[] = [];
+  const a = adapters(pages, query => query.startsWith("Bridge Watch") ? [] : [{ url: target }]);
+  const result = await trace(input, async () => {}, { ...a, openArticle: async candidate => { opened.push(candidate.url); return a.openArticle(candidate); } });
+  ok(result.provenance?.edges.some(edge => edge.basis === "named"));
+  equal(opened.filter(url => url === target).length, 1);
+});
+
+Deno.test("source queues preserve an explicit predecessor outside the selected publication window", async () => {
+  const target = "https://archive.example.org/older";
+  const pages = new Map([[root, page(root, "District News", `<p>According to <a href="${target}">Archive Notice</a>, the warehouse was evacuated.</p>`)],
+    [target, page(target, "Archive Notice", "<p>Original notice about the warehouse evacuation in Harbor District.</p>", "2026-11-25T08:00:00Z")]]);
+  const result = await trace(input, async () => {}, adapters(pages));
+  equal(result.entries.find(entry => entry.url === target)?.outsideWindow, true);
+  ok(result.provenance?.edges.length);
+});
+
+Deno.test("the page budget leaves a visible unresolved predecessor rather than a fabricated root", async () => {
+  const urls = [root, ...Array.from({ length: 24 }, (_, i) => `https://source${i}.example.org/notice`)];
+  const pages = new Map(urls.map((url, index) => [url, page(url, `Bulletin ${index}`,
+    index < urls.length - 1 ? `<p>According to <a href="${urls[index + 1]}">Bulletin ${index + 1}</a>, the warehouse was evacuated.</p>` : "<p>Original notice.</p>")]));
+  const result = await trace(input, async () => {}, adapters(pages));
+  equal(result.checked, 20);
+  ok(result.provenance?.unresolved.some(source => source.reason === "budget"));
+  equal(result.provenance?.terminalIds, []);
 });
 
 Deno.test("a body mention alone cannot turn a secondary report into the named publisher", async () => {
@@ -129,6 +198,8 @@ Deno.test("documents are preserved as evidence links without pretending to read 
   const graph = provenanceGraph([{ id: "a", url: root, access: "readable", published: null,
     sources: [{ url: pdf, evidence: "Original document", basis: "attribution", reason: "unsupported" }] }], urlKey);
   equal(graph.unresolved[0].reason, "unsupported");
+  equal(urlKey(root + "?source=rss-author&utm_source=feed"), urlKey(root));
+  ok(urlKey(root + "?id=one") !== urlKey(root + "?id=two"));
 });
 
 Deno.test("mutual citations expose a cycle and cannot prove an origin", () => {

@@ -1,12 +1,12 @@
 // Source relationships are evidence from the publication, never assertions that its content is true.
-export type SourceMention = { name: string; evidence: string };
+export type SourceMention = { name: string; evidence: string; searchable?: false };
 export type ProvenanceEdge = {
   fromId: string; toId: string; basis: "attribution" | "link" | "named";
   evidence: string; identityEvidence?: string; targetPublishedLater?: boolean;
 };
 export type UnresolvedSource = {
   fromId: string; url?: string; name?: string; evidence: string;
-  reason: "unvisited" | "unavailable" | "unsupported" | "not_found" | "ambiguous" | "candidate_only" | "budget" | "cycle";
+  reason: "unvisited" | "unavailable" | "unsupported" | "not_found" | "unnamed" | "ambiguous" | "candidate_only" | "budget" | "cycle";
 };
 export type Provenance = {
   status: "unresolved" | "partial" | "traced";
@@ -14,6 +14,9 @@ export type Provenance = {
 };
 
 export const citationCue = /источник\s*:|крыніца\s*:|źródło\s*:|source\s*:|джерело\s*:|according to|reported by|reports?\b|first reported|citing|как сообщает|как пишет|по данным|по сообщению|со ссылкой на|сообщил|сообщила|сообщает|приводит|опубликова[лн]|як паведамляе|паводле|d[’']après|selon|a rapporté|citant|podaje|donosi|według|poinformowa[łl]|ujawni[łl]|informuje|laut\s|berichtet|seg[uú]n|secondo|за даними|як повідомляє|据.{1,60}报道|によると|(?:сво[её]м|сво[её]го)\s+(?:блог|канал|telegram)/iu;
+export function isShareLink(value: string) {
+  return /\/(?:share(?:r)?(?:\.php)?|intent\/(?:tweet|post))(?:\/|$)/i.test(new URL(value).pathname);
+}
 const sourcePrefix = /(?:источник|крыніца|źródło|source|джерело)\s*:\s*([^\n.!?;]{2,120})|(?:по данным|по сообщению|со ссылкой на|сообщил[аи]?|сообщает|пишет|паводле|як паведамляе|як піша|according to|reported by|first reported by|selon|d[’']après|według|podaje|laut|seg[uú]n|secondo|за даними)\s+([^\n.!?;,:]{2,150})/giu;
 const beforeVerb = /([\p{Lu}\d@][\p{L}\p{M}\d@.'’\-]*(?:\s+[\p{Lu}\d][\p{L}\p{M}\d.'’\-]*){0,4})\s+(?:сообщил[аи]?|сообщает|пишет|reports?|reported|a rapporté|berichtet|poinformowa[łl])/gu;
 
@@ -35,13 +38,25 @@ export function extractSourceMentions(text: string): SourceMention[] {
     for (const pattern of [sourcePrefix, beforeVerb, /据([^\n。；]{2,60}?)报道/gu, /([^\n。、「」]{2,60})によると/gu]) {
       pattern.lastIndex = 0;
       for (const match of paragraph.matchAll(pattern)) {
-        const name = sourceName(match[1] || match[2] || "");
-        if (!name) continue;
         const begin = Math.max(0, (match.index ?? 0) - 60);
         const evidence = clean(paragraph.slice(begin, (match.index ?? 0) + match[0].length + 100));
-        if (!evidence.includes(name)) continue;
-        result.set(name.toLocaleLowerCase(), { name, evidence });
-        if (result.size >= 8) return [...result.values()];
+        let remaining = clean(match[1] || match[2] || "", 150);
+        for (let count = 0; count < 3; count++) {
+          const name = sourceName(remaining);
+          if (!name) {
+            const description = clean(remaining, 100);
+            if (count === 0 && description && evidence.includes(description)) result.set("unnamed:" + description.toLocaleLowerCase(),
+              { name: description, evidence, searchable: false });
+            break;
+          }
+          if (!evidence.includes(name)) break;
+          result.set(name.toLocaleLowerCase(), { name, evidence });
+          if (result.size >= 8) return [...result.values()];
+          const tail = remaining.slice(remaining.indexOf(name) + name.length);
+          const next = tail.match(/^\s+(?:и|and|et|und|oraz|y|e)\s+(.+)$/iu)?.[1];
+          if (!next) break;
+          remaining = next;
+        }
       }
     }
   }
@@ -53,6 +68,7 @@ function identityWords(value: string) {
 }
 
 export function sourceIdentity(mention: SourceMention, page: { publisher: string; authors?: string[]; url: string }) {
+  if (mention.searchable === false) return null;
   const wanted = identityWords(mention.name);
   const identity = [page.publisher, ...(page.authors ?? [])].filter(Boolean).join("; ");
   const found = identityWords(identity);
@@ -112,7 +128,8 @@ export function provenanceGraph(pages: GraphPage[], key: (url: string) => string
     seen.add(start);
     return edges.some(edge => edge.fromId === start && (edge.toId === target || reaches(edge.toId, target, seen)));
   };
-  for (const page of pages) if (reaches(page.id, page.id)) unresolved.push({ fromId: page.id, evidence: "Взаимные ссылки публикаций", reason: "cycle" });
+  for (const page of pages) if (reaches(page.id, page.id)) unresolved.push({ fromId: page.id,
+    evidence: edges.find(edge => edge.fromId === page.id)!.evidence, reason: "cycle" });
   const targets = new Set(edges.map(edge => edge.toId));
   const terminalIds = pages.filter(page => targets.has(page.id) && page.access !== "metadata" &&
     !edges.some(edge => edge.fromId === page.id) && !unresolved.some(source => source.fromId === page.id)).map(page => page.id);

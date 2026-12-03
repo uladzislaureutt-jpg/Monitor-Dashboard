@@ -53,10 +53,10 @@ function namedGroups(task: string) {
     .filter(group => group.length).map(group => group.map(nameKey));
 }
 
-export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = []) {
+export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = [], options: { ignorePlace?: boolean } = {}) {
   const required = locations.filter(place => place.test(task));
   const leadText = excerpt.slice(0, 550);
-  if (required.length && !required.some(place => place.test(title)) &&
+  if (!options.ignorePlace && required.length && !required.some(place => place.test(title)) &&
       (conflictsWithPlace(title, task) || !required.some(place => place.test(leadText)))) return false;
   // A broad generated query must not replace the participants of the actual task.
   const names = namedGroups(task);

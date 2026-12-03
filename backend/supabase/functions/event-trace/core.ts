@@ -1,4 +1,4 @@
-import { citationCue, extractSourceMentions, type SourceMention, type Provenance } from "./attribution.ts";
+import { citationCue, extractSourceMentions, isShareLink, type SourceMention, type Provenance } from "./attribution.ts";
 import type { ReportedClaim } from "./safety.ts";
 import type { TransportStatus } from "./transport.ts";
 import { load } from "npm:cheerio@1.0.0-rc.12";
@@ -99,6 +99,8 @@ export function urlKey(value: string): string {
   const post = telegramPostKey(value);
   if (post) return "t.me/" + post;
   const url = new URL(value);
+  for (const key of [...url.searchParams.keys()]) if (trackingKey.test(key) ||
+    (key === "source" && /^rss-/i.test(url.searchParams.get(key) || ""))) url.searchParams.delete(key);
   url.searchParams.sort();
   return url.hostname.replace(/^www\./, "") + url.pathname.replace(/\/+$/, "") + url.search;
 }
@@ -240,7 +242,7 @@ export function readTelegramPost(markup: string, sourceUrl: string, candidate: C
     if (!url || !label || urlKey(url) === urlKey(sourceUrl)) return [];
     const offset = text.indexOf(label);
     const evidence = plain(offset >= 0 ? text.slice(Math.max(0, offset - 130), offset + label.length + 130) : label, 350);
-    return [{ url, label, evidence, kind: citationCue.test(evidence) ? "citation" : "source_link" }];
+    return [{ url, label, evidence, kind: isShareLink(url) ? "reference" : citationCue.test(evidence) ? "citation" : "source_link" }];
   });
   const publisher = plain(post.find(".tgme_widget_message_owner_name").first().text(), 90) || "@" + id.split("/")[0];
   return { url: "https://t.me/" + id, title: plain(candidate.title || excerpt, 150), publisher, excerpt, text, authors: [publisher], sourceMentions: extractSourceMentions(text), published,
@@ -314,7 +316,9 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
     body.find('time[itemprop="dateModified"]').first().attr("datetime")].map(publicationDate).find(Boolean);
   const updated = metaUpdated ?? dateLabels.map((text) => visibleDate(text, "updated")).find(Boolean) ?? null;
   const paragraphs = body.find("h2,h3,h4,h5,p").slice(0, 120).map((_, element) => plain($(element).text(), 2400)).get();
-  const originalText = plain(paragraphs.join(" "), 24000);
+  const loose = !paragraphs.length ? body.clone() : null;
+  loose?.find("h1,header,time").remove();
+  const originalText = plain(paragraphs.join(" ") || loose?.text() || "", 24000);
   const lead = plain(meta("og:description") || meta("description") || candidate.excerpt);
   const paywall = schema?.isAccessibleForFree === false || schema?.isAccessibleForFree === "false" || gated.test(originalText);
   const fallback = readability && !paywall && originalText.length < 1300 ? articleContent(cleanMarkup) : null;
@@ -340,7 +344,7 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
     const sameSite = new URL(link).hostname.replace(/^www\./, "") === new URL(url).hostname.replace(/^www\./, "");
     const parentText = plain(ref.parent().text(), 180);
     const articleAnchor = extracted || !article.length || ref.closest("article").get(0) === article.get(0);
-    const type = articleAnchor && snippet && citationCue.test(snippet) ? "citation"
+    const type = isShareLink(link) ? "reference" : articleAnchor && snippet && citationCue.test(snippet) ? "citation"
       : sameSite && (dossier.test(label) || dossier.test(parentText)) ? "related"
       : articleAnchor && snippet && (!sameSite || /исходн|первоисточ|original|read more|читать подробнее/iu.test(label)) ? "source_link" : "reference";
     if (seen.has(urlKey(link) + ":" + type)) continue;
