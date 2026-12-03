@@ -138,3 +138,11 @@ with the other open Monitor changes, then build and validate the Windows
 installer.
 
 The existing M-Trouble GitHub scraper has not been modified.
+
+
+## CI checks
+
+Server collector and monitor-sync contracts run once in `l-news-pilot.yml`,
+without installing the desktop frontend dependency tree. Unchanged modules can
+reuse a recent successful check of the same PR/base; failed or cancelled checks
+are never reused. See [the CI policy](../../../../docs/ci-checks.md).
