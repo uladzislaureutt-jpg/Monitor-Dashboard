@@ -11,7 +11,7 @@ export const CURRENTS_TERMS:Record<string,string[]>={
 };
 export const CURRENTS_ARTICLE_LANGUAGES=['en','de','pl','fr','it','es','tr','uk','cs'];
 export type CurrentsPlan={language:string;page:number;variant:number;type:1|2};
-export type TheNewsPlan={group:number|string;domains:string[];page:number;partition?:string;from_at?:string;to_at?:string;time_depth?:number};
+export type TheNewsPlan={group:number|string;domains:string[];page:number;partition?:string;from_at?:string;to_at?:string;time_depth?:number;request_cap?:number};
 export function currentsPlans(run:Run){
  const languages=[...new Set(run.settings.currents_languages as string[])].filter(code=>DISCOVERY_LANGUAGES[code]?.countries.some(country=>country==='*'||run.settings.countries.includes(country)));
  const articles=CURRENTS_ARTICLE_LANGUAGES.filter(code=>languages.includes(code));
@@ -24,10 +24,15 @@ export function currentsPlans(run:Run){
  }
  return plans.slice(0,Math.max(0,Number(run.settings.currents_per_run)||0));
 }
-export function thenewsPlans(run:Run,sources:Source[]){
- const groups=batches(sources,40),limit=Number(run.settings.thenews_per_run)||0;
+export function thenewsPlans(run:Run,sources:Source[],budget?:{available:number;checked:Record<string,string>}){
+ const groups=batches(sources,40).map((group,index)=>({group:index,domains:group.map(s=>s.domain),page:1}));
+ const limit=Math.max(0,Math.min(Number(run.settings.thenews_per_run)||0,budget?.available??Infinity));
  const offset=groups.length?((Number(run.assistant_number??run.number)-1)*Math.min(limit,groups.length))%groups.length:0;
- return [...groups.slice(offset),...groups.slice(0,offset)].slice(0,limit).map((group,index)=>({group:index,domains:group.map(s=>s.domain),page:1}));
+ // Prefer genuinely unvisited groups. Failed/capped jobs never advance coverage.
+ // Keep original group IDs so retries and pagination have stable dedupe keys.
+ const ordered=[...groups.slice(offset),...groups.slice(0,offset)];
+ if(budget)ordered.sort((a,b)=>Math.max(...a.domains.map(d=>Date.parse(budget.checked[d]||'1970-01-01')))-Math.max(...b.domains.map(d=>Date.parse(budget.checked[d]||'1970-01-01'))));
+ return ordered.slice(0,limit);
 }
 export function discoveryJobKey(runId:string,kind:'currents'|'thenews',plan:CurrentsPlan|TheNewsPlan){
  const direction=kind==='currents'?`${(plan as CurrentsPlan).language}:${(plan as CurrentsPlan).type??1}:${(plan as CurrentsPlan).variant??0}`:(plan as TheNewsPlan).partition??`g${(plan as TheNewsPlan).group}`;

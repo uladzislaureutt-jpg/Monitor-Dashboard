@@ -8,6 +8,7 @@ import {indexGithub} from './github.ts';
 import {assistantId,cloroCountries,currentsPlans,probeAssistant2,submitCloro,pollCloro,searchCurrents} from './assistant2.ts';
 import {thenewsPlans,searchTheNews,continueDiscovery,discoveryJobKey,thenewsSplitPlans} from './discovery.ts';
 import {perigonCatalog,budgetedCatalogPlans,splitPerigonPlan} from './perigon-scope.ts';
+import {thenewsPlanBudget} from './discovery-budget.ts';
 
 export async function enqueue(rt:Runtime,run:string|null,kind:string,payload:any,key:string,available?:string){
  const result=await rt.db.from('l_news_jobs').upsert({run_id:run,kind,payload,dedupe_key:key,...(available?{available_at:available}:{})},{onConflict:'dedupe_key',ignoreDuplicates:true});must(result);
@@ -51,7 +52,12 @@ async function setup(rt:Runtime,job:Job,run:Run){
   else warnings.push('Currents: ключ отсутствует');
  }
  if(second&&run.settings.thenews_enabled){
-  if(rt.secret('THENEWSAPI_API_KEY','THE_NEWS_API_KEY'))for(const plan of thenewsPlans(run,sources))await enqueue(rt,run.id,'thenews',plan,discoveryJobKey(run.id,'thenews',plan));
+  if(rt.secret('THENEWSAPI_API_KEY','THE_NEWS_API_KEY')){
+   const budget=await thenewsPlanBudget(rt,run);
+   const plans=thenewsPlans(run,sources,budget);
+   for(const plan of plans)await enqueue(rt,run.id,'thenews',{...plan,request_cap:budget.available},discoveryJobKey(run.id,'thenews',plan));
+   if(plans.length<Math.ceil(sources.length/40))warnings.push('The News API: доступно '+budget.available+' запросов; запланировано '+plans.length+' групп ('+plans.reduce((n,p)=>n+p.domains.length,0)+' из '+sources.length+' доменов). Остальные группы имеют приоритет в следующем запуске.');
+  }
   else warnings.push('The News API: ключ отсутствует');
  }
  return {catalog_sources:sources.length,warnings};
@@ -90,6 +96,18 @@ async function ingest(rt:Runtime,job:Job,run:Run,candidates:Candidate[],sources:
    const result=await rt.db.from('l_news_items').insert({canonical_url:key,document_uid:uid,source_domain:source.domain,country:source.country,published_at:c.published_at,original:c,first_run_id:run.id}).select('*').single();
    if(result.error?.code==='23505')item=must(await rt.db.from('l_news_items').select('*').eq('canonical_url',key).single());else {item=must(result);counts.new_to_index++;}
    must(await rt.db.rpc('l_news_claim_alias',{p_alias:key,p_item:item.id}));accepted++;
+   // Regional Diena URLs carry the same publisher-assigned article ID. Claim
+   // it before extraction so parallel search layers share one pending item.
+   if(edition?.startsWith('edition:diena.lt:')){
+    const owner=must(await rt.db.rpc('l_news_claim_alias',{p_alias:edition,p_item:item.id}));
+    if(owner!==item.id){
+     const target=must(await rt.db.from('l_news_items').select('*').eq('id',owner).single());
+     if(publisherArticleKey(target.canonical_url)!==edition)throw new Error('publisher_alias_conflict');
+     must(await rt.db.from('l_news_url_aliases').update({item_id:owner}).eq('alias',key).eq('item_id',item.id));
+     must(await rt.db.from('l_news_items').update({state:'rejected',reason:'canonical_duplicate'}).eq('id',item.id).eq('state','pending'));
+     item=target;accepted--;
+    }
+   }
   }
   const state=item.state==='ready'?'already_ready':'candidate';
   // Atomic uniqueness check: another search layer can ingest this provider ID
@@ -235,7 +253,7 @@ export async function workOne(rt:Runtime,job:Job){
   if(['currents','thenews','perigon'].includes(job.kind)){
    const planned=await rt.db.from('l_news_jobs').select('id',{count:'exact',head:true}).eq('run_id',run.id).eq('kind',job.kind);
    if(planned.error)throw planned.error;
-   const limit=job.kind==='perigon'?perigonBudget(found.quota||job.payload.quota||{},run.settings.perigon_per_run,run.settings.perigon_reserve):Number(run.settings[job.kind+'_per_run']);
+   const limit=job.kind==='perigon'?perigonBudget(found.quota||job.payload.quota||{},run.settings.perigon_per_run,run.settings.perigon_reserve):job.kind==='thenews'?Math.min(Number(run.settings.thenews_per_run),Number(job.payload.request_cap??run.settings.thenews_per_run)):Number(run.settings[job.kind+'_per_run']);
    room=(planned.count||0)<limit;
    if(job.kind==='perigon'&&room){
     const parts=splitPerigonPlan(job.payload,Number(found.total),Number(found.page),Number(found.quota?.paginationLimit)||300);
@@ -248,7 +266,7 @@ export async function workOne(rt:Runtime,job:Job){
    if(job.kind==='thenews'&&extend&&room){
     const parts=thenewsSplitPlans(run,job.payload,found,sources);
     // Split only when all child directions fit; otherwise retain parent paging.
-    if(parts.length&&parts.length<=Number(run.settings.thenews_per_run)-(planned.count||0)){
+    if(parts.length&&parts.length<=limit-(planned.count||0)){
      for(const plan of parts)await enqueue(rt,run.id,'thenews',plan,discoveryJobKey(run.id,'thenews',plan));
      split=true;
     }

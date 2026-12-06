@@ -22,6 +22,19 @@ Deno.test('The News reaches the tail after known pages while both providers obey
  equal(continueDiscovery('thenews',2,8,true,0),true);equal(continueDiscovery('thenews',5,8,true,0),true);
  equal(continueDiscovery('thenews',8,8,true,1),false);equal(continueDiscovery('thenews',1,8,false,0),false);
 });
+Deno.test('The News plans against the remaining account budget and prioritizes actual coverage',()=>{
+ const sources=Array.from({length:1062},(_,i)=>({domain:`s${i}.test`})) as any;
+ const configured={...run,settings:{...run.settings,thenews_per_run:70}};
+ const first=thenewsPlans(configured,sources,{available:24,checked:{}});
+ equal(first.length,24);equal(new Set(first.flatMap(p=>p.domains)).size,960);
+ const checked=Object.fromEntries(first.flatMap(p=>p.domains).map(d=>[d,'2026-12-04T16:20:00Z']));
+ const next=thenewsPlans({...configured,assistant_number:2},sources,{available:24,checked});
+ equal(new Set([...first,...next].flatMap(p=>p.domains)).size,1062);
+ equal(next.slice(0,3).map(p=>p.group),[24,25,26]);
+ equal(thenewsPlans(configured,sources,{available:0,checked}),[]);
+ equal(thenewsPlans(configured,sources,{available:2,checked}).map(p=>p.group),[24,25]);
+ equal(discoveryJobKey(run.id,'thenews',next[0]),run.id+':thenews:g24:1');
+});
 Deno.test('provider requests use local spellings, valid UTC dates and daily headers without leaking credentials',async()=>{
  const original=globalThis.fetch;const states:any[]=[];const records:any[]=[];const urls:URL[]=[];
  const rt={secret:()=> 'fixture-secret',db:{rpc:(name:string)=>({data:name.includes('rate_slot')?0:17}),from:()=>({update:(v:any)=>({eq:()=>{records.push(v);return {data:null};}}),upsert:(v:any)=>{states.push(v);return {data:null};}})}} as Runtime;
