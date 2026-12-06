@@ -9,6 +9,9 @@ import type { TraceResult } from "./core.ts";
 import { pendingSources } from "./recovery.ts";
 import { publicJson, resumeDecision, staleRun } from "./lifecycle.ts";
 
+// Supabase Edge Runtime provides this global at runtime; the JSR declaration is not global under standalone Deno check.
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
@@ -111,6 +114,7 @@ Deno.serve(async (request: Request) => {
       if (typeof data.requestId !== "string" || !uuid.test(data.requestId)) return json({ error: "invalid_input" }, 400);
       const { data: stored, error } = await admin.from(table).select(columns).eq("owner_id", user.id).eq("id", data.id).maybeSingle();
       if (error) return json({ error: "read_failed" }, 503);
+      if (!stored) return json({ error: "resume_unavailable" }, 409);
       const decision = resumeDecision(stored, data.requestId);
       if (decision === "unavailable") return json({ error: "resume_unavailable" }, 409);
       if (decision === "read") return await readRun(data.id);
