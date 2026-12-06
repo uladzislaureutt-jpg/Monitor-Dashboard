@@ -1,8 +1,11 @@
 import { hasSharedPassage, provenanceGraph, sourceIdentity, type SourceMention, type UnresolvedSource } from "./attribution.ts";
-import { MAX_PAGES, plain, publicArticleUrl, publicSourceUrl, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
+import { MAX_PAGES, candidateUrl, isPublicationUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, telegramChannelKey, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
 import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily } from "./providers.ts";
 import { attributedSummary, conflictsWithPlace, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
 import { makeNewsSearch, newscatcherConfigured, newscatcherPage, newsPageLimit, type NewsAccounting, type NewsCandidate, type NewsSearch } from "./newscatcher.ts";
+import { reserveRead } from "./access.ts";
+import { createSession, once, pendingSources, queryKey, safeFailure, type QueryLog, type TraceSession } from "./recovery.ts";
+import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
 
 export type TraceInput = { task: string; window: Window; locale: "ru" | "be" };
 export type TraceStage = "search" | "sources" | "reserve" | "summary";
@@ -11,7 +14,7 @@ const attributed = { ru: "первоисточник официальное со
 
 const providers = { tavily, openArticle, brightSearch, cloudflareConfigured, eventModel, newscatcherConfigured, newscatcherPage };
 type Adapters = Omit<typeof providers, "newscatcherConfigured" | "newscatcherPage"> &
-  Partial<Pick<typeof providers, "newscatcherConfigured" | "newscatcherPage">>;
+  Partial<Pick<typeof providers, "newscatcherConfigured" | "newscatcherPage">> & { reserveRead?: typeof reserveRead };
 
 export { matchesEvent } from "./safety.ts";
 
@@ -33,8 +36,9 @@ const socialListing = /(?:^|\.)(?:instagram\.com|facebook\.com|threads\.com|vk\.
 export function rankSearch(candidates: Candidate[], topic: string, variants: string[], country: string | null) {
   const scored = new Map<string, { row: Candidate; score: number; host: string }>();
   for (const row of candidates) {
-    const url = publicArticleUrl(row.url);
+    const url = candidateUrl(row.url);
     if (!url) continue;
+    if (!isPublicationUrl(url) && !telegramChannelKey(url)) continue;
     const key = urlKey(url);
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
@@ -47,7 +51,7 @@ export function rankSearch(candidates: Candidate[], topic: string, variants: str
     if (socialListing.test(host)) score -= 9;
     if (parsed.pathname === "/" || /(?:^|\/)(?:tag|tags|topics|category)(?:\/|$)/i.test(parsed.pathname)) score -= 5;
     const previous = scored.get(key);
-    if (!previous || score > previous.score) scored.set(key, { row, score, host });
+    if (!previous || score > previous.score) scored.set(key, { row: { ...row, url }, score, host });
   }
   const first: Candidate[] = [];
   const extra: Candidate[] = [];
@@ -92,8 +96,10 @@ function rankNews(candidates: NewsCandidate[], groups: string[][], topic: string
 
 export async function trace(input: TraceInput,
     checkpoint: (stage: TraceStage, result: TraceResult) => Promise<void>, adapters: Adapters = providers,
-    accounting?: NewsAccounting) {
-  const deadline = Date.now() + 80_000;
+    accounting?: NewsAccounting, prior?: TraceSession, sliceMillis = 80_000) {
+  const deadline = Date.now() + sliceMillis;
+  const session = createSession(JSON.stringify(input), prior);
+  const actual = adapters;
   const pages = new Map<string, Page>();
   const unmatched = new Map<string, Page>();
   const inspected = new Map<string, Page>();
@@ -121,6 +127,68 @@ export async function trace(input: TraceInput,
   type InputCandidate = Candidate & { linked?: boolean; referenced?: boolean; supplied?: boolean; indexed?: boolean };
   let lastSavedChecked = 0;
   let lastSavedAt = Date.now();
+  let coverageDone = false;
+  const saveJournal = () => checkpoint("sources", snapshot());
+  const queryLog = (provider: QueryLog["provider"], query: string, dates: Window, page?: number): QueryLog => ({
+    provider, query, from: dates.from, through: dates.through, ...(page ? { page } : {}),
+    purpose: dates.from === null && input.window.from !== null ? "source" : "coverage", received: 0, accepted: 0, status: "started",
+  });
+  adapters = { ...actual,
+    openArticle: async (candidate, limit, budget) => {
+      const key = urlKey(candidate.url);
+      if (session.pages[key]) return session.pages[key];
+      if (Object.keys(session.pages).length >= MAX_PAGES) {
+        session.diagnostics.rejected.push({ url: candidate.url, reason: "page_budget" });
+        return { ...metadataPage(candidate, "unavailable") };
+      }
+      // Reserve a unique page before dispatch so concurrent reads share the same hard ceiling.
+      session.pages[key] = metadataPage(candidate, "unavailable");
+      const page = await actual.openArticle(candidate, limit, budget);
+      session.pages[key] = page; return page;
+    },
+    tavily: async (query, dates, limit, domains) => {
+      const key = queryKey("tavily", query, dates.from, dates.through, 0, domains);
+      const old = session.operations[key];
+      if (!old && session.diagnostics.queries.filter(q => q.provider === "tavily").length >= tavilyLimit) return [];
+      let log = session.diagnostics.queries.find(q => queryKey(q.provider, q.query, q.from ?? null, q.through ?? null, 0, domains) === key);
+      if (!log) { log = queryLog("tavily", query, dates); session.diagnostics.queries.push(log); }
+      try {
+        const hits = await once(session, key, saveJournal, () => actual.tavily(query, dates, limit, domains));
+        log.status = "ok"; log.received = hits.length; log.accepted = hits.filter(h => matchesEvent(h.title || "", h.excerpt || "", topic, variants)).length;
+        return hits;
+      } catch (error) { log.status = old?.status === "started" ? "uncertain" : "failed"; log.reason = safeFailure(error); throw error; }
+    },
+    eventModel: async (system, value, limit, milliseconds, tokens) => {
+      const key = system.startsWith("Prepare") ? "model:plan" : "model:summary:" + JSON.stringify(value);
+      if (!session.operations[key] && Object.keys(session.operations).filter(k => k.startsWith("model:")).length >= 3) return null;
+      try { return await once(session, key, saveJournal, () => actual.eventModel(system, value, limit, milliseconds, tokens)); }
+      catch { return null; }
+    },
+    brightSearch: async (queries, country, dates, limit, attempt) => {
+      const key = queryKey("bright", JSON.stringify([queries, country]), dates.from, dates.through);
+      if (!session.operations[key] && session.diagnostics.queries.filter(q => q.provider === "bright").length >= 2) return { hits: [], failures: 0 };
+      try { return await once(session, key, saveJournal, async () => {
+        let index = 0; const logs: QueryLog[] = [];
+        const result = await actual.brightSearch(queries, country, dates, limit, () => {
+          attempt(); const log = queryLog("bright", queries[index++] || queries[0], dates); logs.push(log); session.diagnostics.queries.push(log);
+        });
+        for (const log of logs) { log.status = result.failures ? "failed" : "ok"; log.received = result.hits.length;
+          log.accepted = result.hits.filter(h => matchesEvent(h.title || "", h.excerpt || "", topic, variants)).length; }
+        return result;
+      }); } catch { return { hits: [], failures: 1 }; }
+    },
+    ...(actual.newscatcherPage ? { newscatcherPage: async (focus, page, limit, attempt, account) => {
+      const key = queryKey("newscatcher", focus.query, focus.from, focus.through, page);
+      if (!session.operations[key] && session.diagnostics.queries.filter(q => q.provider === "newscatcher").length >= newsPageLimit) throw Error("newscatcher_window_partial");
+      let log = session.diagnostics.queries.find(q => queryKey(q.provider, q.query, q.from ?? null, q.through ?? null, q.page) === key);
+      if (!log) { log = queryLog("newscatcher", focus.query, { from: focus.from, through: focus.through }, page); session.diagnostics.queries.push(log); }
+      try {
+        const batch = await once(session, key, saveJournal, () => actual.newscatcherPage!(focus, page, limit, () => { attempt(); session.diagnostics.newsCredits += 5; }, account));
+        log.status = "ok"; log.received = batch.hits.length; log.accepted = rankNews(batch.hits, focus.groups, topic, variants, null).length;
+        return batch;
+      } catch (error) { log.status = "failed"; log.reason = safeFailure(error); throw error; }
+    } } : {}),
+  };
 
   function snapshot(): TraceResult & { summarySources: string[] } {
     for (let pass = 0; pass < MAX_PAGES && collectNamed(); pass++) { /* Close cached source associations before assigning IDs. */ }
@@ -132,7 +200,7 @@ export async function trace(input: TraceInput,
         !(link.kind === "source_link" && rejectedLinks.has(urlKey(link.url))))
         .map(link => ({ url: pageByUrl.get(resolved.get(urlKey(link.url)) || urlKey(link.url))?.url || link.url,
           evidence: link.evidence!, basis: link.kind === "citation" ? "attribution" as const : "link" as const,
-          reason: (inspected.get(urlKey(link.url))?.issue === "unsupported" ? "unsupported" :
+          reason: (rejectedLinks.has(urlKey(link.url)) ? "unrelated" : inspected.get(urlKey(link.url))?.issue === "unsupported" ? "unsupported" :
             inspected.get(urlKey(link.url))?.access === "metadata" ? "unavailable" :
             seen.size >= MAX_PAGES || !parseBudget.allow() || deadline - Date.now() < 4000 ? "budget" : undefined) as UnresolvedSource["reason"] | undefined }));
       const mentions = [...named.values()].filter(source => source.from === urlKey(page.url)).map(source => ({
@@ -141,10 +209,15 @@ export async function trace(input: TraceInput,
       }));
       return { ...entry, sources: [...sources, ...mentions] };
     }), urlKey);
-    return { ...evidence, checked, search: { ...search },
+    const records = session.diagnostics.queries;
+    const counts = { ...search, tavily: records.filter(q => q.provider === "tavily").length, brightData: records.filter(q => q.provider === "bright").length,
+      ...(records.some(q => q.provider === "newscatcher") ? { newscatcher: records.filter(q => q.provider === "newscatcher").length } : {}) };
+    const pending = pendingSources(session);
+    return { ...evidence, checked: Object.keys(session.pages).length, search: counts,
       warnings: [...warnings], summary, summarySources, evidenceVersion: 2, provenance,
       reportedClaims: sourceStatements(observations, evidence.entries),
-      observations: observations.filter(item => item.kind === "disputed"), checkedAt: new Date().toISOString() };
+      observations: observations.filter(item => item.kind === "disputed"), checkedAt: new Date().toISOString(),
+      diagnostics: session.diagnostics, continuation: { available: pending > 0 || (session.pass < 3 && warnings.has("deadline")), pending, pass: session.pass }, _session: session };
   }
   async function saveSources(force = false) {
     if (!force && checked - lastSavedChecked < 3 && Date.now() - lastSavedAt < 5000) return;
@@ -168,15 +241,26 @@ export async function trace(input: TraceInput,
     const budget = Math.min(deadline - 20_000, Date.now() + 27_000);
     const attempt = () => { search.newscatcher = (search.newscatcher ?? 0) + 1; };
     try {
-      for (let page = 1; page <= newsPageLimit; page++) {
-        const batch = await adapters.newscatcherPage(focus, page, budget, attempt, accounting);
-        search.newscatcherPages = page;
+      const queue = [{ focus, page: 1 }]; let requests = 0; let refined = false;
+      while (queue.length && requests < newsPageLimit && deadline - Date.now() > 16000) {
+        const job = queue.shift()!;
+        const batch = await adapters.newscatcherPage(job.focus, job.page, budget, attempt, accounting);
+        search.newscatcherPages = ++requests;
         hits.push(...batch.hits);
-        if (!batch.more || page === newsPageLimit) {
-          if (batch.incomplete) search.newscatcherStatus = "partial";
-          break;
+        const relevant = rankNews(batch.hits, job.focus.groups, topic, variants, null);
+        if (batch.more && (batch.hits.length === 0 || (batch.hits.length >= 10 && relevant.length / batch.hits.length < 0.2))) {
+          search.newscatcherStatus = "partial";
+          const narrow = !refined && refineNews(job.focus, topic);
+          const log = session.diagnostics.queries.findLast(q => q.provider === "newscatcher"); if (log) log.reason = narrow ? "refined_noisy_query" : "stopped_noisy_query";
+          if (narrow) { refined = true; queue.unshift({ focus: narrow, page: 1 }); }
+          continue;
         }
+        const split = batch.more && job.page === 1 && batch.hits.length >= 50 && relevant.length / batch.hits.length >= 0.7 ? splitNews(job.focus) : null;
+        if (split) queue.unshift(...split.map(focus => ({ focus, page: 1 })));
+        else if (batch.more) queue.unshift({ focus: job.focus, page: job.page + 1 });
+        if (batch.incomplete && !batch.more) search.newscatcherStatus = "partial";
       }
+      if (queue.length) search.newscatcherStatus = "partial";
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       search.newscatcherStatus = code === "newscatcher_rate_limit" ? "rate_limit"
@@ -193,21 +277,34 @@ export async function trace(input: TraceInput,
     resolved.set(requested, key);
     seen.add(key);
     const old = pages.get(key);
-    if (!old || (old.access === "metadata" && page.access !== "metadata")) pages.set(key, page);
+    const quality = { metadata: 0, lead: 1, readable: 2 };
+    if (!old || quality[page.access] > quality[old.access] || page.accessProof) pages.set(key, page);
   }
   function insideWindow(published: string) {
     const day = published.length === 10 ? published : new Date(Date.parse(published) + 3 * 3600_000).toISOString().slice(0, 10);
     return (!input.window.from || day >= input.window.from) && (!input.window.through || day <= input.window.through);
+  }
+  function rejected(url: string, reason: "event_mismatch" | "outside_window" | "place_mismatch" | "unavailable" | "listing") {
+    if (!session.diagnostics.rejected.some(row => row.url === url && row.reason === reason) && session.diagnostics.rejected.length < 80)
+      session.diagnostics.rejected.push({ url, reason });
+  }
+  function discover(page: Page) {
+    for (const link of page.links) {
+      const day = link.publishedHint ? new Date(Date.parse(link.publishedHint) + 3 * 3600_000).toISOString().slice(0, 10) : "";
+      if (!day || (input.window.from && day < input.window.from) || (input.window.through && day > input.window.through)) continue;
+      if (matchesEvent(link.label, link.evidence || "", topic, variants)) discoveredPosts.set(urlKey(link.url), { url: link.url, title: link.label, excerpt: link.evidence });
+    }
   }
   async function open(candidates: InputCandidate[], max: number) {
     const selected: InputCandidate[] = [];
     for (const candidate of candidates) {
       const url = (candidate.linked || candidate.referenced) ? publicSourceUrl(candidate.url) : publicArticleUrl(candidate.url);
       if (!url) continue;
+      if (!candidate.supplied && !isPublicationUrl(url) && !telegramChannelKey(url)) continue;
       const key = urlKey(url);
       if (seen.has(key)) {
         const page = candidate.linked || candidate.referenced ? unmatched.get(key) : undefined;
-        if (page && !conflictsWithPlace(page.title, topic) && (candidate.linked || pageMatches(page, candidate.referenced))) {
+        if (page && !conflictsWithPlace(page.title, topic) && pageMatches(page, candidate.referenced || candidate.linked)) {
           unmatched.delete(key);
           remember(key, page);
         }
@@ -229,29 +326,26 @@ export async function trace(input: TraceInput,
         inspected.set(requested, page);
         inspected.set(urlKey(page.url), page);
         if (page.listing) {
-          for (const link of page.links) {
-            const day = link.publishedHint ? new Date(Date.parse(link.publishedHint) + 3 * 3600_000).toISOString().slice(0, 10) : "";
-            if (!day || (input.window.from && day < input.window.from) || (input.window.through && day > input.window.through)) continue;
-            if (matchesEvent(link.label, link.evidence || "", topic, variants)) {
-              discoveredPosts.set(urlKey(link.url), { url: link.url, title: link.label, excerpt: link.evidence });
-            }
-          }
+          rejected(candidate.url, "listing");
+          discover(page);
           return;
         }
         if (!candidate.supplied && (conflictsWithPlace(page.title, topic) ||
             (!candidate.linked && !candidate.referenced && page.published && !insideWindow(page.published)))) {
+          rejected(candidate.url, conflictsWithPlace(page.title, topic) ? "place_mismatch" : "outside_window");
           rejectedLinks.add(requested); return;
         }
-        if (!candidate.supplied && !candidate.linked && (page.access === "metadata" || !page.excerpt)) return;
-        if (candidate.linked || pageMatches(page, candidate.referenced)) remember(requested, page);
-        else { unmatched.set(requested, page); rejectedLinks.add(requested); }
+        if (!candidate.supplied && !candidate.linked && (page.access === "metadata" || !page.excerpt)) { rejected(candidate.url, "unavailable"); return; }
+        if (candidate.supplied || (isPublicationUrl(page.url) && pageMatches(page, candidate.referenced || candidate.linked)) || (candidate.linked && page.access === "metadata")) remember(requested, page);
+        else { unmatched.set(requested, page); rejectedLinks.add(requested); rejected(candidate.url, "event_mismatch"); }
       }));
     }
   }
   function pageMatches(page: Page, contextual = false) {
-    return matchesEvent(page.title, page.excerpt, topic, variants) || (contextual && [...pages.values()].some(seed =>
+    const roots = [...pages.values()].filter(seed => urls.some(url => (resolved.get(urlKey(url)) || urlKey(url)) === urlKey(seed.url)));
+    return matchesEvent(page.title, page.excerpt, topic, variants) || (contextual && matchesEvent(page.title, page.excerpt, topic, variants, { predecessor: true })) || (contextual && topicStems(topic).length < 2 && [...pages.values()].some(seed =>
       urls.some(url => (resolved.get(urlKey(url)) || urlKey(url)) === urlKey(seed.url)) &&
-      matchesEvent(page.title, page.excerpt, (seed.text || seed.excerpt).slice(0, 5000), variants, { ignorePlace: true }))) || [...pages.values()].some(seed =>
+      matchesEvent(page.title, page.excerpt, (seed.text || seed.excerpt).slice(0, 5000), variants, { ignorePlace: true, predecessor: true }))) || roots.some(seed =>
       hasSharedPassage(seed.text || seed.excerpt, page.text || page.excerpt));
   }
   function collectNamed() {
@@ -270,14 +364,17 @@ export async function trace(input: TraceInput,
     }
     let admitted = false;
     for (const source of named.values()) {
+      const from = pages.get(source.from)!;
+      const identity = (page: Page) => sourceIdentity(source.mention, page) || from.links.filter(link => link.kind === "channel" &&
+        telegramChannelKey(link.url) === telegramPostKey(page.url)?.split("/")[0] && sourceIdentity(source.mention, { publisher: link.evidence || "", url: link.url }))
+        .map(link => `Telegram · ${link.url} · ${link.evidence}`).join("; ") || null;
       const candidates = [...new Map([...inspected.values()].filter(page => page.access !== "metadata" && urlKey(page.url) !== source.from &&
-        sourceIdentity(source.mention, page) && pageMatches(page, true)).map(page => [urlKey(page.url), page])).values()];
+        isPublicationUrl(page.url) && identity(page) && pageMatches(page, true)).map(page => [urlKey(page.url), page])).values()];
       if (candidates.length === 1) {
         const target = candidates[0];
         if (!pages.has(urlKey(target.url))) { remember(urlKey(target.url), target); admitted = true; }
         source.target = target.url;
-        source.identityEvidence = sourceIdentity(source.mention, target)!;
-        const from = pages.get(source.from)!;
+        source.identityEvidence = identity(target)!;
         source.reason = hasSharedPassage(from.text || from.excerpt, target.text || target.excerpt) ? undefined : "candidate_only";
       } else {
         source.target = undefined; source.identityEvidence = undefined;
@@ -291,9 +388,9 @@ export async function trace(input: TraceInput,
     while (deadline - Date.now() > 4000 && seen.size < MAX_PAGES && parseBudget.allow()) {
       if (collectNamed()) continue;
       const available = [...pages.values()].flatMap(page => page.links)
-        .filter(link => link.kind !== "reference" && (!seen.has(urlKey(link.url)) ||
+        .filter(link => link.kind !== "reference" && (isPublicationUrl(link.url) || telegramChannelKey(link.url)) && (!seen.has(urlKey(link.url)) ||
           (unmatched.has(urlKey(link.url)) && !conflictsWithPlace(unmatched.get(urlKey(link.url))!.title, topic) &&
-            (link.kind === "citation" || pageMatches(unmatched.get(urlKey(link.url))!, link.kind === "source_link")))));
+            pageMatches(unmatched.get(urlKey(link.url))!, link.kind === "source_link" || link.kind === "citation"))));
       const candidate = (link: typeof available[number]): InputCandidate => ({ url: link.url, title: link.label,
         linked: link.kind === "citation" || /\.(?:pdf|png|jpe?g|webp)$/i.test(new URL(link.url).pathname),
         referenced: link.kind === "source_link" });
@@ -301,10 +398,13 @@ export async function trace(input: TraceInput,
       if (explicit.length) { await open(explicit.map(candidate), 3); await saveSources(); continue; }
       const task = [...named.values()].find(source => !source.target && !source.attempted);
       if (task && !resolveNames) break;
-      if (task && search.tavily < tavilyLimit) {
+      if (task && search.tavily < (coverageDone ? tavilyLimit : tavilyLimit - 3)) {
         task.attempted = true;
-        const from = pages.get(task.from)!;
-        const query = plain(`${task.mention.name} ${compactQuery(from.title || topic)}`, 280);
+        const aliases = [...named.values()].map(source => source.mention).filter(mention =>
+          mention.name.split(/\s+/u).length > task.mention.name.split(/\s+/u).length && sourceIdentity(task.mention, { publisher: mention.name, url: task.from }));
+        const fullNames = [...new Set(aliases.map(mention => mention.name))];
+        const name = fullNames.length === 1 ? fullNames[0] : task.mention.name;
+        const query = plain(`${name} ${compact}`, 280);
         if (!sourceQueries.has(query)) {
           sourceQueries.add(query);
           await open((await searchTavily(query, undefined, true)).map(hit => ({ ...hit, referenced: true })), 3);
@@ -326,6 +426,26 @@ export async function trace(input: TraceInput,
     return new Set(snapshot().entries.filter(entry => entry.access !== "metadata" && entry.published && !entry.outsideWindow)
       .map(entry => new URL(entry.url).hostname.replace(/^www\./, ""))).size;
   }
+  async function recoverSources() {
+    const reader = actual.reserveRead || (actual === providers ? reserveRead : undefined);
+    if (!reader) return;
+    const candidates = [...new Map([...pages.values(), ...inspected.values()].filter(page => page.access !== "readable" && !page.listing &&
+      (pages.has(urlKey(page.url)) || telegramPostKey(page.url) || telegramChannelKey(page.url))).map(page => [urlKey(page.url), page])).values()]
+      .sort((a, b) => Number(Boolean(telegramPostKey(b.url) || telegramChannelKey(b.url))) - Number(Boolean(telegramPostKey(a.url) || telegramChannelKey(a.url)))).slice(0, 5);
+    for (const old of candidates) {
+      if (deadline - Date.now() < 3500 || !parseBudget.allow()) { warnings.add("deadline"); break; }
+      const page = await reader({ url: old.url }, old, deadline, session, saveJournal, input.window.through, input.window.from, { topic, variants });
+      session.pages[urlKey(old.url)] = page;
+      inspected.set(urlKey(old.url), page);
+      if (page.listing) discover(page);
+      else if (page.access !== old.access || page.accessProof) {
+        if (pages.has(urlKey(old.url)) || pageMatches(page, true)) remember(urlKey(old.url), page);
+      }
+      await saveSources(true);
+    }
+    await open([...discoveredPosts.values()].filter(row => !seen.has(urlKey(row.url))), 5);
+    await expandSources(true);
+  }
   function interleave<T>(groups: T[][]): T[] {
     const rows: T[] = [];
     for (let index = 0; index < 7; index++) for (const group of groups) if (group[index]) rows.push(group[index]);
@@ -345,27 +465,34 @@ export async function trace(input: TraceInput,
   const newsEnabled = adapters.newscatcherConfigured?.() === true;
   await expandSources(false);
   const planned = base ? await adapters.eventModel(
-    "Prepare search strings only. Return JSON {queries:[string,string,string],country:string|null}. " +
+    "Prepare search strings only. Return JSON {queries:[string,string,string],country:string|null,coverage:[{query:string,language:string}]}. " +
     "Use the original event language and a useful second language. Find early reporting, official source and attribution. " +
+    "For coverage provide up to three precise queries in different languages of the event's participants or affected places. " +
+    "Language is its ISO code. Preserve the actual participants, location and distinctive event details in every query. " +
     "Use supplied facts only. Include known publisher names only if provided. Country is a two-letter lowercase code or null." +
     (newsEnabled ? " Also return news:{terms:string[][],date:string|null} for a global news index. " +
       "Provide 2–4 AND groups of distinct anchors, with up to 6 short OR alternatives in each. " +
       "Use the names, location and distinctive quote or event details. Include natural inflections and translations where helpful. " +
       "Omit publication instructions, dates and country of the requested press from terms. " +
       "Set date to YYYY-MM-DD only for an explicitly dated target event." : ""),
-    { task: base, seed: seed ? { title: seed.title, text: (seed.text || seed.excerpt).slice(0, 5000), sources: seed.sourceMentions } : undefined, window: input.window, operatorLanguage: input.locale }, deadline, 8500, newsEnabled ? 900 : 550,
+    { task: base, seed: seed ? { title: seed.title, text: (seed.text || seed.excerpt).slice(0, 5000), sources: seed.sourceMentions } : undefined, window: input.window, operatorLanguage: input.locale }, deadline, 8500, newsEnabled ? 1200 : 850,
   ) : null;
   const country = typeof planned?.country === "string" && /^[a-z]{2}$/.test(planned.country)
     ? planned.country : countryHint(base);
   variants = (Array.isArray(planned?.queries) ? planned.queries : []).map((query) => plain(query, 300)).filter(Boolean).slice(0, 3);
+  const international = coverageQueries(base, variants, planned?.coverage);
+  variants = [...new Set([...variants, ...international.map(row => row.query)])];
   const alternative = statedDate || topicStems(compact).length >= 2 ? compact : "";
   const queries = [...new Set([alternative, ...variants, base && `${compact.slice(0, 235)} ${attributed[input.locale]}`].filter(Boolean))]
     .filter(query => query !== base || statedDate).slice(0, 3);
   const searchFocus = newsEnabled ? makeNewsSearch(base, compact, planned?.news, input.window) : null;
   await expandSources(true);
+  await recoverSources();
   const newsSearch = searchNews(searchFocus);
-  const generalQueries = [...new Set([base, ...queries])].filter(Boolean).slice(0, Math.max(0, Math.min(3, tavilyLimit - search.tavily)));
+  const generalQueries = [...new Set([...international.map(row => row.query), base, ...queries])].filter(Boolean).slice(0, Math.max(0, Math.min(3, tavilyLimit - search.tavily)));
+  session.diagnostics.languages = [...new Set(international.filter(row => generalQueries.includes(row.query)).map(row => row.language))];
   const matches = await Promise.all(generalQueries.map(query => searchTavily(query)));
+  coverageDone = true;
   await open(rankSearch(interleave(matches), topic, variants, country), 8);
   await checkpoint("sources", snapshot());
 
@@ -376,6 +503,7 @@ export async function trace(input: TraceInput,
   }
   await expandSources(true);
   await checkpoint("sources", snapshot());
+  await recoverSources();
   if ((!tracedKnownLinks() || coverage() < 3) && base && deadline - Date.now() > 13_000 && seen.size < MAX_PAGES && parseBudget.allow()) {
     const unresolved = snapshot().provenance?.unresolved.find(source => source.reason !== "unnamed" && (source.name || source.url));
     const focused = plain([unresolved?.name, unresolved?.url, compactQuery(base), "original source"].filter(Boolean).join(" "), 280);
@@ -392,7 +520,7 @@ export async function trace(input: TraceInput,
 
   const evidence = snapshot();
   await checkpoint("summary", evidence);
-  if (evidence.entries.length && deadline - Date.now() > 5000 && adapters.cloudflareConfigured()) {
+  if (evidence.entries.length && !session.diagnostics.access.some(a => a.status === "pending") && deadline - Date.now() > 5000 && adapters.cloudflareConfigured()) {
     const priorityIds = new Set([...evidence.citedSourceIds, evidence.earliestId].filter(Boolean));
     const selected = [...evidence.entries].filter((entry) => entry.access !== "metadata" && !entry.outsideWindow)
       .sort((a, b) => Number(priorityIds.has(b.id)) - Number(priorityIds.has(a.id))).slice(0, 10);
@@ -417,6 +545,8 @@ export async function trace(input: TraceInput,
     if (!summary) warnings.add("summary_unavailable");
   } else if (evidence.entries.length) warnings.add("summary_unavailable");
   if (deadline - Date.now() < 1500) warnings.add("deadline");
+  if (session.diagnostics.access.some(a => a.status === "pending")) warnings.add("access_pending");
+  if (session.diagnostics.access.some(a => a.status === "uncertain")) warnings.add("access_uncertain");
   if (!tracedKnownLinks()) warnings.add("origin_unresolved");
   return snapshot();
 }

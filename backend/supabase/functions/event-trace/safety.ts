@@ -53,7 +53,7 @@ function namedGroups(task: string) {
     .filter(group => group.length).map(group => group.map(nameKey));
 }
 
-export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = [], options: { ignorePlace?: boolean } = {}) {
+export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = [], options: { ignorePlace?: boolean; predecessor?: boolean } = {}) {
   const required = locations.filter(place => place.test(task));
   const leadText = excerpt.slice(0, 550);
   if (!options.ignorePlace && required.length && !required.some(place => place.test(title)) &&
@@ -70,7 +70,8 @@ export function matchesEvent(title: string, excerpt: string, task: string, varia
   return groups.some(terms => {
     const headings = terms.filter(word => heading.has(word)).length;
     return (headings > 0 && terms.filter(word => heading.has(word) || lead.has(word)).length >= 2)
-      || (headings === 0 && terms.filter(word => lead.has(word)).length >= 3);
+      || (headings === 0 && terms.filter(word => lead.has(word)).length >= 3)
+      || (options.predecessor === true && terms.length === 2 && terms.every(word => lead.has(word)));
   });
 }
 

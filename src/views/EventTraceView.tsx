@@ -23,6 +23,7 @@ export function EventTraceView() {
   const [error, setError] = useState("");
   const submitGuard = useRef(false);
   const retryId = useRef<{ fingerprint: string; id: string } | null>(null);
+  const resumeId = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,6 +100,17 @@ export function EventTraceView() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "clear_failed"); }
     finally { setClearing(false); submitGuard.current = false; }
   }
+  async function resumeRun() {
+    if (!runId || formBusy || submitGuard.current) return;
+    submitGuard.current = true; setSubmitting(true); setError("");
+    resumeId.current ||= crypto.randomUUID();
+    try {
+      const next = await eventRun({ action: "resume", id: runId, requestId: resumeId.current });
+      if (!next) throw Error("resume_failed");
+      setRun(next); resumeId.current = null;
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "resume_failed"); }
+    finally { setSubmitting(false); submitGuard.current = false; }
+  }
 
   function choosePreset(days: QuickEventPeriodDays) {
     const dates = quickEventRange(days);
@@ -143,13 +155,17 @@ export function EventTraceView() {
     date_required: be ? "Пазначце дату публікацый." : "Укажите дату публикаций.",
     clear_failed: be ? "Не ўдалося ачысціць заданне і вынік." : "Не удалось очистить задачу и результат.",
     clear_unavailable: be ? "Ачысціць можна завершанае заданне." : "Очистить можно завершённую задачу.",
+    resume_unavailable: be ? "Гэтую праверку больш нельга працягнуць. Захаваны сабраны вынік." : "Эту проверку больше нельзя продолжить. Собранный результат сохранён.",
+    resume_failed: be ? "Не ўдалося працягнуць праверку." : "Не удалось продолжить проверку.",
   };
   const warnings: string[] = (result?.warnings || []).map((warning) => {
     if (warning === "origin_unresolved") return be ? "Праверка паходжання не завершаная. Нявырашаныя звёны прыведзеныя ў справаздачы." : "Проверка происхождения не завершена. Неразрешённые звенья приведены в отчёте.";
     if (warning === "deadline") return be ? "Час пошуку скончыўся. Паказаны сабраныя матэрыялы." : "Время поиска истекло. Показаны собранные материалы.";
     if (warning === "summary_unavailable") return be ? "Рэзюмэ недаступнае. Храналогія захаваная." : "Резюме недоступно. Хронология сохранена.";
     if (warning === "bright_unavailable") return be ? "Рэзервовы пошук Bright Data спрацаваў часткова." : "Резервный поиск Bright Data сработал частично.";
-    return be ? "Частка запытаў да Tavily не выкананая." : "Часть запросов Tavily не выполнена.";
+    if (warning === "access_pending") return be ? "Збор крыніц яшчэ выконваецца. Можна працягнуць праверку з захаванага месца." : "Сбор источников ещё выполняется. Можно продолжить проверку с сохранённого места.";
+    if (warning === "access_uncertain") return be ? "Для часткі рэзервовых запытаў вынік не вызначаны; паўторны запуск аўтаматычна не робіцца." : "Для части резервных запросов результат не определён; автоматический повторный запуск не выполняется.";
+    return be ? "Частка пошукавых запытаў не выкананая." : "Часть поисковых запросов не выполнена.";
   });
   const newsStatus = result?.search?.newscatcherStatus;
   const newsNotices = {
@@ -208,6 +224,8 @@ export function EventTraceView() {
         </fieldset>
         <div className="event-trace-form-actions">
           <button className="primary-button" disabled={!task.trim() || !validPeriod || formBusy}>{be ? "Прасачыць" : "Проследить"}</button>
+          {run?.result?.continuation?.available && !running && <button type="button" className="secondary-button" disabled={formBusy}
+            onClick={() => void resumeRun()}>{be ? "Працягнуць праверку" : "Продолжить проверку"}</button>}
           {run && !running && <button type="button" className="secondary-button" disabled={formBusy}
             title={be ? "Ачысціць завершанае заданне і вынік" : "Очистить завершённую задачу и результат"} onClick={() => void clearRun()}>
             {be ? "Ачысціць" : "Очистить"}

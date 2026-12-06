@@ -1,5 +1,6 @@
 import type { ReportedClaim } from "../backend/supabase/functions/event-trace/safety.ts";
 import type { Provenance, SourceMention } from "../backend/supabase/functions/event-trace/attribution.ts";
+import type { AccessProof, Diagnostics } from "../backend/supabase/functions/event-trace/contracts.ts";
 import { ensureWorkroomSession, loadWorkroomConfig, loadWorkroomSession } from "./workroom";
 
 export type EventEntry = {
@@ -12,9 +13,12 @@ export type EventEntry = {
   updateEvidence?: string;
   extraction?: "html" | "readability" | "telegram" | "feed";
   feedUrl?: string;
+  accessProof?: AccessProof;
+  edited?: boolean;
   issue?: "redirect_home" | "timeout" | "unavailable" | "unsupported";
   originKind?: "official" | "media";
   country?: string;
+  language?: string;
   namedSources?: string[];
   citations: Array<{ sourceId: string; evidence: string }>;
 };
@@ -39,6 +43,8 @@ export type EventTraceResult = {
   summarySources?: string[];
   observations?: Array<{ sourceId: string; excerpt: string; kind: "statement" | "detail" | "disputed" }>;
   checkedAt?: string;
+  diagnostics?: Diagnostics;
+  continuation?: { available: boolean; pass: number; pending: number };
 };
 
 export type EventRun = {
@@ -52,7 +58,7 @@ export type EventRun = {
   updated_at?: string;
 };
 
-type Request = { action: "latest" } | { action: "status" | "clear"; id: string } |
+type Request = { action: "latest" } | { action: "status" | "clear"; id: string } | { action: "resume"; id: string; requestId: string } |
   { action: "start"; id: string; task: string; from: string; through: string; locale: "ru" | "be" };
 
 export async function eventRun(body: Request, signal?: AbortSignal): Promise<EventRun | null> {

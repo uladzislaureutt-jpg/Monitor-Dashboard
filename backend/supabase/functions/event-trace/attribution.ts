@@ -6,7 +6,7 @@ export type ProvenanceEdge = {
 };
 export type UnresolvedSource = {
   fromId: string; url?: string; name?: string; evidence: string;
-  reason: "unvisited" | "unavailable" | "unsupported" | "not_found" | "unnamed" | "ambiguous" | "candidate_only" | "budget" | "cycle";
+  reason: "unvisited" | "unavailable" | "unsupported" | "not_found" | "unnamed" | "ambiguous" | "candidate_only" | "unrelated" | "budget" | "cycle";
 };
 export type Provenance = {
   status: "unresolved" | "partial" | "traced";
@@ -16,6 +16,13 @@ export type Provenance = {
 export const citationCue = /источник\s*:|крыніца\s*:|źródło\s*:|source\s*:|джерело\s*:|according to|reported by|reports?\b|first reported|citing|как сообщает|как пишет|по данным|по сообщению|со ссылкой на|сообщил|сообщила|сообщает|приводит|опубликова[лн]|як паведамляе|паводле|d[’']après|selon|a rapporté|citant|podaje|donosi|według|poinformowa[łl]|ujawni[łl]|informuje|laut\s|berichtet|seg[uú]n|secondo|за даними|як повідомляє|据.{1,60}报道|によると|(?:сво[её]м|сво[её]го)\s+(?:блог|канал|telegram)/iu;
 export function isShareLink(value: string) {
   return /\/(?:share(?:r)?(?:\.php)?|intent\/(?:tweet|post))(?:\/|$)/i.test(new URL(value).pathname);
+}
+export function directAttribution(context: string, label: string): boolean {
+  const offset = context.toLocaleLowerCase().indexOf(label.toLocaleLowerCase()); if (offset < 0) return false;
+  const before = context.slice(Math.max(0, offset - 100), offset), after = context.slice(offset + label.length, offset + label.length + 80);
+  return /(?:источник\s*:|крыніца\s*:|джерело\s*:|źródło\s*:|source\s*:|according to|reported by|first reported by|citing|по данным|по сообщению|со ссылкой на|как сообщает|как пишет|як паведамляе|паводле|selon|d[’']après|według|laut|seg[uú]n|secondo|за даними|据)\s*[«“"']?\s*$/iu.test(before) ||
+    /^\s*[»”"']?\s*[,—–-]?\s*(?:сообщил[аи]?|сообщает|пишет|паведаміў|reports?\b|reported\b|revealed\b|a rapporté|berichtet|poinformowa[łl]|によると|报道)/iu.test(after) ||
+    /^(?:source|источник|крыніца|сообщает|revealed|reported|published|original source)$/iu.test(label);
 }
 const sourcePrefix = /(?:источник|крыніца|źródło|source|джерело)\s*:\s*([^\n.!?;]{2,120})|(?:по данным|по сообщению|со ссылкой на|сообщил[аи]?|сообщает|пишет|паводле|як паведамляе|як піша|according to|reported by|first reported by|selon|d[’']après|według|podaje|laut|seg[uú]n|secondo|за даними)\s+([^\n.!?;,:]{2,150})/giu;
 const beforeVerb = /([\p{Lu}\d@][\p{L}\p{M}\d@.'’\-]*(?:\s+[\p{Lu}\d][\p{L}\p{M}\d.'’\-]*){0,4})\s+(?:сообщил[аи]?|сообщает|пишет|reports?|reported|a rapporté|berichtet|poinformowa[łl])/gu;
