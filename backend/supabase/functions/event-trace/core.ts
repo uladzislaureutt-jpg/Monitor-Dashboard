@@ -1,6 +1,7 @@
-import { citationCue, extractSourceMentions, isShareLink, type SourceMention, type Provenance } from "./attribution.ts";
+import { directAttribution, extractSourceMentions, isShareLink, type SourceMention, type Provenance } from "./attribution.ts";
 import type { ReportedClaim } from "./safety.ts";
 import type { TransportStatus } from "./transport.ts";
+import type { AccessProof, Diagnostics, TraceSession } from "./recovery.ts";
 import { load } from "npm:cheerio@1.0.0-rc.12";
 import ipaddr from "npm:ipaddr.js@2.2.0";
 import { Readability } from "npm:@mozilla/readability@0.6.0";
@@ -14,7 +15,7 @@ const attachment = /\.(?:jpg|jpeg|gif|webp|png|svg|mp[34]|zip|exe|pdf|css|js)$/i
 
 export type Window = { from: string | null; through: string | null };
 export type Candidate = { url: string; title?: string; excerpt?: string };
-export type Link = { url: string; label: string; evidence?: string; publishedHint?: string; kind: "citation" | "source_link" | "related" | "reference" };
+export type Link = { url: string; label: string; evidence?: string; publishedHint?: string; kind: "citation" | "source_link" | "channel" | "related" | "reference" };
 export type Page = {
   url: string; title: string; publisher: string; excerpt: string;
   text?: string; authors?: string[]; sourceMentions?: SourceMention[];
@@ -30,9 +31,12 @@ export type Page = {
   issue?: "redirect_home" | "timeout" | "unavailable" | "unsupported";
   originKind?: "official" | "media";
   country?: string;
+  language?: string;
   namedSources?: string[];
   listing?: true;
   transport?: TransportStatus;
+  accessProof?: AccessProof;
+  edited?: boolean;
 };
 export type TimelineEntry = Omit<Page, "links"> & {
   id: string; outsideWindow: boolean;
@@ -57,6 +61,9 @@ export type TraceResult = {
   provenance?: Provenance;
   observations?: Array<{ sourceId: string; excerpt: string; kind: "statement" | "detail" | "disputed" }>;
   checkedAt?: string;
+  diagnostics?: Diagnostics;
+  continuation?: { available: boolean; pass: number; pending: number };
+  _session?: TraceSession;
 };
 
 export function publicArticleUrl(value: unknown, base?: string, resource = false): string | null {
@@ -75,6 +82,17 @@ export function publicArticleUrl(value: unknown, base?: string, resource = false
 }
 
 export function publicSourceUrl(value: unknown, base?: string) { return publicArticleUrl(value, base, true); }
+export function candidateUrl(value: unknown): string | null {
+  let safe = publicArticleUrl(value); if (!safe) return null;
+  for (let depth = 0; depth < 2; depth++) {
+    const url = new URL(safe);
+    const original = url.hostname === "web.archive.org" ? url.pathname.match(/^\/web\/\d{1,14}(?:id_|if_)?\/(https?:\/\/.+)$/)?.[1]
+      : /^(?:archive\.ph|archive\.today|archive\.is)$/.test(url.hostname) ? url.pathname.match(/^\/newest\/(https?:\/\/.+)$/)?.[1] : null;
+    if (!original) return safe;
+    safe = publicArticleUrl(original + url.search); if (!safe) return null;
+  }
+  return /^(?:web\.archive\.org|archive\.ph|archive\.today|archive\.is)$/.test(new URL(safe).hostname) ? null : safe;
+}
 
 export function publicAddress(address: string): boolean {
   try {
@@ -94,8 +112,23 @@ export function telegramFeedKey(value: string): string | null {
   if (url.hostname !== "t.me" && url.hostname !== "telegram.me") return null;
   return url.pathname.match(/^\/s\/([A-Za-z0-9_]+)\/?$/)?.[1]?.toLowerCase() ?? null;
 }
+export function telegramChannelKey(value: string): string | null {
+  const url = new URL(value);
+  if (url.hostname !== "t.me" && url.hostname !== "telegram.me") return null;
+  const name = url.pathname.match(/^\/(?:s\/)?([A-Za-z0-9_]{4,64})\/?$/)?.[1]?.toLowerCase();
+  return name && !/^(?:share|joinchat|addstickers|proxy|login|iv|c)$/.test(name) ? name : null;
+}
+export function isPublicationUrl(value: string): boolean {
+  const url = new URL(value);
+  if (telegramPostKey(value)) return true;
+  return !telegramChannelKey(value) && !/(?:^|\/)\w*wiki(?:\/|$)/i.test(url.pathname) &&
+    !/(?:^|\/)(?:tags?|authors?|company|people|persons?|profiles?|users?|categories|category|rubrics?|search)(?:\/|$)/i.test(url.pathname) &&
+    !/^\/(?:[a-z]{2}\/)?(?:politics|world|news|russia|economy|sport)\/?$/i.test(url.pathname) && url.pathname !== "/";
+}
 
 export function urlKey(value: string): string {
+  const canonical = candidateUrl(value);
+  if (canonical && canonical !== value && /^(?:web\.archive\.org|archive\.ph|archive\.today|archive\.is)$/.test(new URL(value).hostname)) value = canonical;
   const post = telegramPostKey(value);
   if (post) return "t.me/" + post;
   const url = new URL(value);
@@ -225,6 +258,7 @@ export function readTelegramPost(markup: string, sourceUrl: string, candidate: C
   const $ = load(markup);
   const post = $("[data-post]").filter((_, node) => $(node).attr("data-post")?.toLowerCase() === id).first();
   const message = post.find(".tgme_widget_message_text").first();
+  message.find("br").replaceWith("\n");
   const text = plain(message.text(), 24000);
   const excerpt = plain(text, 2300);
   if (!excerpt) return null;
@@ -242,7 +276,8 @@ export function readTelegramPost(markup: string, sourceUrl: string, candidate: C
     if (!url || !label || urlKey(url) === urlKey(sourceUrl)) return [];
     const offset = text.indexOf(label);
     const evidence = plain(offset >= 0 ? text.slice(Math.max(0, offset - 130), offset + label.length + 130) : label, 350);
-    return [{ url, label, evidence, kind: isShareLink(url) ? "reference" : citationCue.test(evidence) ? "citation" : "source_link" }];
+    return [{ url, label, evidence, kind: isShareLink(url) ? "reference" : telegramChannelKey(url) ? "channel"
+      : !isPublicationUrl(url) ? "reference" : directAttribution(text, label) ? "citation" : "source_link" }];
   });
   const publisher = plain(post.find(".tgme_widget_message_owner_name").first().text(), 90) || "@" + id.split("/")[0];
   return { url: "https://t.me/" + id, title: plain(candidate.title || excerpt, 150), publisher, excerpt, text, authors: [publisher], sourceMentions: extractSourceMentions(text), published,
@@ -296,7 +331,7 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
   const main = $("main,#main,[role=main]").first();
   const heading = $("h1").first();
   const body = article.length ? article : main.length ? main : heading.closest(".post,.entry,.news-detail,.news-item-detail,.detail,.material");
-  $("script,style,nav,footer,aside,form,iframe,[hidden],[role=navigation]").remove();
+  $("script,style,nav,footer,aside,form,iframe,[hidden],[role=navigation],.related,.related-news,.related-articles,.recommendations,[class*=recommendations]").remove();
   const headerDateScope = (article.length ? article : heading.parent());
   const dateLabels = headerDateScope.find("time,span,p,small,.date,.news-date,.text-muted").slice(0, 90)
     .map((_, node) => plain($(node).text(), 180)).get();
@@ -344,12 +379,13 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
     const sameSite = new URL(link).hostname.replace(/^www\./, "") === new URL(url).hostname.replace(/^www\./, "");
     const parentText = plain(ref.parent().text(), 180);
     const articleAnchor = extracted || !article.length || ref.closest("article").get(0) === article.get(0);
-    const type = isShareLink(link) ? "reference" : articleAnchor && snippet && citationCue.test(snippet) ? "citation"
+    const type = isShareLink(link) ? "reference" : telegramChannelKey(link) && articleAnchor ? "channel" : !isPublicationUrl(link) ? "reference"
+      : articleAnchor && snippet && directAttribution(context, label) ? "citation"
       : sameSite && (dossier.test(label) || dossier.test(parentText)) ? "related"
       : articleAnchor && snippet && (!sameSite || /исходн|первоисточ|original|read more|читать подробнее/iu.test(label)) ? "source_link" : "reference";
     if (seen.has(urlKey(link) + ":" + type)) continue;
     seen.add(urlKey(link) + ":" + type);
-    links.push({ url: link, label, kind: type, ...((type === "citation" || type === "source_link") ? { evidence: plain(snippet, 350) } : {}) });
+    links.push({ url: link, label, kind: type, ...((type === "citation" || type === "source_link" || type === "channel") ? { evidence: plain(snippet, 350) } : {}) });
   }
   const sourceMentions = extractSourceMentions(bodyText || lead);
   const namedSources = sourceMentions.map(source => source.name);
@@ -360,10 +396,12 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
   const schemaKinds = JSON.stringify(schema?.["@type"] || "");
   const publicationKind = /BlogPosting/i.test(schemaKinds) ? "blog" : /Report|PressRelease/i.test(schemaKinds) ? "document"
     : /Article/i.test(schemaKinds) ? "article" : "unknown";
+  const language = plain(schema?.inLanguage || $("html").attr("lang"), 16);
   return { url, title: title || publisher, publisher, excerpt: access === "lead" ? lead || bodyText.slice(0, 420)
     : plain(bodyText || lead, 1700), published, updated, access, links, extraction: extracted ? "readability" : "html",
     publicationEvidence: publishedFrom, updateEvidence: updated ? metaUpdated ? "Метаданные статьи" : "Отметка об обновлении" : undefined,
-    text: paywall ? lead : bodyText, paywalled: paywall || undefined, sourceMentions, authors, publicationKind, namedSources, ...classifications(url) };
+    text: paywall ? lead : bodyText, paywalled: paywall || undefined, sourceMentions, authors, publicationKind, namedSources,
+    ...(/^[a-z]{2,3}(?:[-_][A-Za-z]{2,8})?$/.test(language) ? { language } : {}), ...classifications(url) };
 }
 
 export function timeline(pages: Page[], resolved: Map<string, string>, window: Window): Pick<TraceResult, "entries" | "earliestId" | "citedSourceIds"> {

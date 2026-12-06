@@ -1,0 +1,116 @@
+import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
+import { trace } from "./trace.ts";
+import { candidateUrl, metadataPage, readPage, urlKey } from "./core.ts";
+function equal(a: unknown, b: unknown) { if (JSON.stringify(a) !== JSON.stringify(b)) throw Error(`Expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
+function ok(a: unknown) { if (!a) throw Error("Assertion failed"); }
+const task = "Elena Morozova and Ivan Petrov summit transcript";
+const input = { task, window: { from: "2026-12-01", through: "2026-12-03" }, locale: "ru" as const };
+const adapters = { tavily: async () => [], openArticle: async (c: { url: string }) => metadataPage(c), brightSearch: async () => ({ hits: [], failures: 0 }), cloudflareConfigured: () => false, eventModel: async () => null };
+
+Deno.test("international queries retain the event participants and diversify languages", () => {
+  const rows = coverageQueries(task, [task, "Elena Morozova Ivan Petrov entretien sommet"], [
+    { query: "Elena Morozova Ivan Petrov entretien sommet", language: "fr" },
+    { query: "Elena Morozova Ivan Petrov Gespräch Gipfel", language: "de" },
+    { query: "Japanese conversation club", language: "ja" },
+    { query: "Elena Morozova Ivan Petrov summit transcript", language: "fr" },
+  ]);
+  equal(rows.map(r => r.language), ["fr", "de", "fr"]);
+  equal(rows.some(r => r.query.includes("Japanese")), false);
+});
+
+Deno.test("noisy news pagination stops and tries one narrower event query", async () => {
+  const queries: string[] = [];
+  const result = await trace(input, async () => {}, { ...adapters, newscatcherConfigured: () => true,
+    eventModel: async () => ({ news: { terms: [["Elena Morozova"], ["Ivan Petrov"]] } }),
+    newscatcherPage: async (focus, page, _deadline, attempt) => {
+      attempt(); equal(page, 1); queries.push(focus.query);
+      return { hits: Array.from({ length: 100 }, (_, i) => ({ url: `https://unrelated.example.org/${i}`, title: "Japanese conversation club", excerpt: "University meetings and unrelated news.", publishedHint: "2026-12-02T12:00:00Z", countryHint: "US" })), more: true, incomplete: true };
+    },
+  });
+  equal(queries.length, 2); ok(queries[1].includes('AND ("summit")'));
+  equal(result.search.newscatcher, 2); equal(result.diagnostics?.newsCredits, 10); equal(result.entries, []);
+});
+
+Deno.test("overflowing relevant news is split toward earlier intervals within eight requests", async () => {
+  const intervals: string[][] = [];
+  const result = await trace(input, async () => {}, { ...adapters, newscatcherConfigured: () => true,
+    eventModel: async () => ({ news: { terms: [["Elena Morozova"], ["Ivan Petrov"]] } }),
+    newscatcherPage: async (focus, _page, _deadline, attempt) => {
+      attempt(); intervals.push([focus.from, focus.through]);
+      return { hits: Array.from({ length: 100 }, (_, i) => ({ url: `https://news.example.org/${i}`, title: task, excerpt: task, publishedHint: "2026-12-02T12:00:00Z", countryHint: "GB" })), more: true, incomplete: true };
+    },
+  });
+  equal(intervals.length, 8); equal(intervals[1][0], intervals[0][0]); ok(intervals[1][1] < intervals[0][1]);
+  equal([result.search.newscatcher, result.search.newscatcherStatus], [8, "partial"]);
+});
+
+Deno.test("news interval splitting preserves every millisecond and refinement keeps the existing anchors", () => {
+  const focus = { query: '("Elena Morozova") AND ("Ivan Petrov")', groups: [["Elena Morozova"], ["Ivan Petrov"]], from: "2026-12-01T00:00:00Z", through: "2026-12-03T23:59:59.999Z" };
+  const split = splitNews(focus)!;
+  equal(Date.parse(split[1].from) - Date.parse(split[0].through), 1);
+  equal([split[0].from, split[1].through], [focus.from, focus.through]);
+  ok(refineNews(focus, task)?.query.startsWith(focus.query));
+});
+
+Deno.test("archive search results identify the underlying publication rather than another publisher", () => {
+  const original = "https://blog.example.org/original";
+  equal(candidateUrl("https://web.archive.org/web/2026/" + original), original);
+  equal(urlKey("https://archive.ph/newest/" + original), urlKey(original));
+  equal(candidateUrl("https://web.archive.org/web/20261203120000/http://127.0.0.1/private"), null);
+});
+
+Deno.test("attribution does not turn a biography, tag page or unrelated earlier event into a predecessor", async () => {
+  const root = "https://news.example.org/episode", bio = "https://reference.example.org/biography", profile = "https://reference.example.org/authors/elena", unrelated = "https://news.example.org/old";
+  const pages = new Map([
+    [root, readPage(`<article><h1>${task}</h1><p>According to <a href="${profile}">Elena Morozova</a>, the summit transcript was published. Read her <a href="${bio}">biography</a> and an <a href="${unrelated}">earlier report</a>.</p></article>`, root, { url: root })],
+    [bio, readPage('<article><h1>Elena Morozova biography</h1><p>The reporter studied journalism, worked in several cities and writes about politics.</p></article>', bio, { url: bio })],
+    [unrelated, readPage('<article><h1>Elena Morozova and Boris Fedorov visit another summit</h1><p>The report describes an unrelated meeting from a different year.</p></article>', unrelated, { url: unrelated })],
+  ]);
+  const opened: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters, openArticle: async c => { opened.push(c.url); return pages.get(c.url) || metadataPage(c); } });
+  equal(result.entries.map(p => p.url), [root]); equal(opened.includes(profile), false);
+  ok(result.diagnostics?.rejected.some(p => p.url === bio && p.reason === "event_mismatch"));
+});
+
+Deno.test("continuation reuses paid searches and cached pages while recovering a pending predecessor", async () => {
+  const root = "https://news.example.org/report", post = "https://t.me/harbor_news/42", original = "https://agency.example.org/notice";
+  let searches = 0; const opened: string[] = []; let phase = 0;
+  const a = { ...adapters,
+    tavily: async () => { searches++; return []; },
+    openArticle: async (c: { url: string }) => { opened.push(c.url); return c.url === root
+      ? readPage(`<article><h1>${task}</h1><p>According to <a href="${post}">Harbor News</a>, the summit transcript was published.</p></article>`, root, c)
+      : c.url === original ? readPage(`<article><h1>${task}</h1><p>Original transcript of the summit between Elena Morozova and Ivan Petrov.</p></article>`, original, c) : metadataPage(c, "unavailable"); },
+    reserveRead: async (c: { url: string }, old: ReturnType<typeof metadataPage>, _deadline: number, state: import("./recovery.ts").TraceSession) => {
+      if (c.url !== post) return old;
+      if (!phase) { if (!state.diagnostics.access.length) state.diagnostics.access.push({ url: c.url, route: "apify", status: "pending", runId: "KnownRunIdentifier1", datasetId: "KnownDatasetId123" }); return old; }
+      state.diagnostics.access[0].status = "read";
+      return readPage(`<article><h1>${task}</h1><p>According to <a href="${original}">Harbor Authority</a>, the summit transcript was published.</p></article>`, post, c);
+    },
+  };
+  const request = { ...input, task: root };
+  const first = await trace(request, async () => {}, a);
+  ok(first.continuation?.available); const spent = searches; phase = 1;
+  const second = await trace(request, async () => {}, a, undefined, JSON.parse(JSON.stringify(first._session)));
+  ok(searches <= spent + 1); equal(opened.filter(url => url === root).length, 1); equal(opened.filter(url => url === post).length, 1);
+  const firstQueries = first.diagnostics!.queries.map(q => q.query);
+  equal(second.diagnostics!.queries.filter(q => firstQueries.includes(q.query)).length, firstQueries.length);
+  ok(second.entries.some(entry => entry.url === original)); equal(second.continuation?.pass, 2);
+  ok(second.search.tavily <= 5); equal(second.diagnostics?.access.length, 1);
+});
+
+Deno.test("a blocked foreign search result can be recovered, but its index timestamp is never used", async () => {
+  const url = "https://press.example.fr/notice";
+  const result = await trace(input, async () => {}, { ...adapters,
+    tavily: async () => [{ url, title: task, excerpt: task }],
+    reserveRead: async c => readPage(`<article><h1>${task}</h1><meta property="article:published_time" content="2026-12-02T10:20:30Z"><p>Elena Morozova and Ivan Petrov summit transcript was published with the complete text.</p></article>`, c.url, c),
+  });
+  equal(result.entries.map(p => [p.url, p.published]), [[url, "2026-12-02T10:20:30.000Z"]]);
+});
+Deno.test("a quoted predecessor may name its second participant after the short search lead", async () => {
+  const root = "https://press.example.org/summary", source = "https://source.example.org/document";
+  const title = "Elena Morozova and Ivan Petrov summit transcript";
+  const parent = readPage(`<article><h1>${title}</h1><p>According to <a href="${source}">the original transcript</a>, the summit was discussed.</p></article>`, root, {url:root});
+  const original = readPage(`<article><h1>Elena Morozova telephone conversation</h1><p>Elena Morozova opened the summit discussion. ${"A detailed preamble describes international affairs and the meeting agenda. ".repeat(9)} Ivan Petrov then answered with the full transcript of the summit conversation.</p></article>`, source, {url:source});
+  const result = await trace({...input,task:root},async()=>{}, {...adapters, openArticle:async c=>c.url===root?parent:original, eventModel:async()=>({queries:[title]})});
+  ok(result.entries.some(entry=>entry.url===source));
+});

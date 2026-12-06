@@ -1,4 +1,4 @@
-import { metadataPage, plain, publicArticleUrl, publicSourceUrl, readPage, readTelegramFeed, readTelegramPost, redirectedToHome, telegramFeedKey, telegramPostKey, type Candidate, type Page, type Window } from "./core.ts";
+import { candidateUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, readPage, readTelegramFeed, readTelegramPost, redirectedToHome, telegramChannelKey, telegramFeedKey, telegramPostKey, type Candidate, type Page, type Window } from "./core.ts";
 
 import { downloadHtml, type Progress } from "./transport.ts";
 import { publisherFeeds, readPublisherFeed } from "./feeds.ts";
@@ -28,7 +28,7 @@ export async function tavily(query: string, window: Window, deadline: number, do
   const payload = await response.json();
   if (!Array.isArray(payload.results)) throw new Error("tavily_format");
   return payload.results.flatMap((row: Record<string, unknown>) => {
-    const url = publicArticleUrl(row.url);
+    const url = candidateUrl(row.url);
     return url ? [{ url, title: plain(row.title), excerpt: plain(row.content) }] : [];
   });
 }
@@ -115,7 +115,7 @@ export async function brightSearch(queries: string[], country: string | null, wi
           continue;
         }
         for (const row of rows.slice(0, 7)) {
-          const url = publicArticleUrl(row.link || row.url);
+          const url = candidateUrl(row.link || row.url);
           if (url) hits.push({ url, title: plain(row.title), excerpt: plain(row.description) });
         }
       } catch (error) {
@@ -173,11 +173,12 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
       }
       return result(bestPost || metadataPage(candidate, signal.aborted ? "timeout" : "unavailable"));
     }
-    const page = await download(candidate.url);
+    const channel = telegramChannelKey(candidate.url);
+    const page = await download(channel ? "https://t.me/s/" + channel : candidate.url);
     if (page && "resource" in page) return result(metadataPage({ ...candidate, url: page.url }, "unsupported"));
     if (page && redirectedToHome(candidate.url, page.url)) return result(metadataPage(candidate, "redirect_home"));
     if (page) {
-      const article = page.html ? parse(() => telegramFeedKey(candidate.url) ? readTelegramFeed(page.html, candidate.url, candidate)
+      const article = page.html ? parse(() => channel ? readTelegramFeed(page.html, "https://t.me/s/" + channel, candidate)
         : readPage(page.html, page.url, candidate, budget?.allowReadability())) : null;
       if (article && (article.access === "readable" || article.paywalled || article.listing)) return result(article);
       const feeds = parse(() => publisherFeeds(page.html, candidate.url)) ?? [];

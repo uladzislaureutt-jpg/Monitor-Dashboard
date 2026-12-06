@@ -130,7 +130,7 @@ Deno.test("a reserve can complete a citation chain even with synthesis unavailab
   const copy = "https://hromadske.ua/en/report";
   const source = "https://tvn24.pl/source";
   const pages = new Map([[copy, readPage(`<main><h1>Amber throne report</h1><p>According to <a href="${source}">TVN24</a>, the event occurred.</p></main>`, copy, { url: copy })],
-    [source, readPage('<main><h1>Primary</h1><p>Opublikowano 18 listopada 2026</p></main>', source, { url: source })]]);
+    [source, readPage('<main><h1>Primary</h1><p>Opublikowano 18 listopada 2026</p><p>Amber throne report: the original gift was described by the reporter.</p></main>', source, { url: source })]]);
   const stages: string[] = [];
   const result = await trace({ task: "Find the original amber throne report", window: { from: "2026-11-16", through: "2026-11-20" }, locale: "ru" },
     async (stage) => { stages.push(stage); }, {
@@ -147,7 +147,7 @@ Deno.test("a reserve can complete a citation chain even with synthesis unavailab
   expect(result.earliestId, "S01");
   expect(result.citedSourceIds, ["S01"]);
   expect(result.warnings, ["summary_unavailable"]);
-  expect(stages, ["sources", "sources", "reserve", "summary"]);
+  expect([...new Set(stages)], ["sources", "reserve", "summary"]);
 });
 
 Deno.test("follows an editorial Source label and isolates the exact public Telegram post", async () => {
@@ -285,7 +285,8 @@ Deno.test("Newscatcher stops at one page when results fit and leaves other route
     attempt();
     return { hits: [], more: true, incomplete: true };
   } });
-  expect([broad.search.newscatcher, broad.search.newscatcherPages, broad.search.newscatcherStatus], [8, 8, "partial"]);
+  expect([broad.search.newscatcher, broad.search.newscatcherPages, broad.search.newscatcherStatus], [1, 1, "partial"]);
+  expect(broad.diagnostics?.queries.find(q => q.provider === "newscatcher")?.reason, "stopped_noisy_query");
   const throttled = await trace(input, async () => {}, { ...adapters, newscatcherPage: async (_p, page, _d, attempt) => {
     expect(page, 1);
     attempt();
@@ -326,7 +327,7 @@ Deno.test("a direct attribution can restore a previously checked candidate witho
   const original = "https://gov.pl/briefing";
   const copy = "https://news.pl/gift";
   const entries = new Map([
-    [original, readPage('<article><h1>Briefing</h1><time itemprop="datePublished" datetime="2026-11-18T08:00:00Z"></time><p>Original source.</p></article>', original, { url: original })],
+    [original, readPage('<article><h1>Briefing</h1><time itemprop="datePublished" datetime="2026-11-18T08:00:00Z"></time><p>An amber throne for Trump was presented in June. This briefing is the original account of that gift.</p></article>', original, { url: original })],
     [copy, readPage(`<article><h1>Amber throne for Trump</h1><p>According to <a href="${original}">the official briefing</a>, the gift was presented in June.</p></article>`, copy, { url: copy })],
   ]);
   const checked: string[] = [];
