@@ -7,6 +7,7 @@ import { trace, type TraceInput } from "./trace.ts";
 import { accessConfigured } from "./access.ts";
 import type { TraceResult } from "./core.ts";
 import { pendingSources } from "./recovery.ts";
+import { publicJson, resumeDecision, staleRun } from "./lifecycle.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -18,7 +19,7 @@ const columns = "id,task,options,status,stage,result,created_at,updated_at";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body, (key, value) => key === "_session" ? undefined : value), { status,
+  return new Response(publicJson(body), { status,
     headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
 
@@ -71,7 +72,7 @@ Deno.serve(async (request: Request) => {
       const { data: run, error } = await select.order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (error) return json({ error: "read_failed" }, 503);
       if (!run || run.options?.cleared === true) return json({ run: null }, id ? 404 : 200);
-      if (run.status === "running" && Date.now() - Date.parse(run.updated_at || run.created_at) > 115_000) {
+      if (run.status === "running" && staleRun(run.updated_at || run.created_at)) {
         const result = run.result ? { ...run.result, warnings: [...new Set([...(run.result.warnings ?? []), "deadline"])],
           ...(run.result._session ? { continuation: { available: run.result._session.pass < 3 || pendingSources(run.result._session) > 0, pass: run.result._session.pass, pending: pendingSources(run.result._session) } } : {}) } : null;
         const status = run.result ? "partial" : "failed";
@@ -110,9 +111,9 @@ Deno.serve(async (request: Request) => {
       if (typeof data.requestId !== "string" || !uuid.test(data.requestId)) return json({ error: "invalid_input" }, 400);
       const { data: stored, error } = await admin.from(table).select(columns).eq("owner_id", user.id).eq("id", data.id).maybeSingle();
       if (error) return json({ error: "read_failed" }, 503);
-      if (!stored || stored.options?.cleared) return json({ error: "resume_unavailable" }, 409);
-      if (stored.status === "running" || stored.options?.lastResumeKey === data.requestId) return await readRun(data.id);
-      if (!stored.result?.continuation?.available || !stored.result?._session || (stored.result._session.pass >= 3 && !pendingSources(stored.result._session))) return json({ error: "resume_unavailable" }, 409);
+      const decision = resumeDecision(stored, data.requestId);
+      if (decision === "unavailable") return json({ error: "resume_unavailable" }, 409);
+      if (decision === "read") return await readRun(data.id);
       previous = stored.result;
       const window = eventPublicationWindow(stored.options.from, stored.options.through);
       if (!window) return json({ error: "resume_unavailable" }, 409);

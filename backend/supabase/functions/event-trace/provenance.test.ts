@@ -1,4 +1,4 @@
-import { extractSourceMentions, provenanceGraph, sourceIdentity } from "./attribution.ts";
+import { directAttribution, extractSourceMentions, provenanceGraph, sourceIdentity } from "./attribution.ts";
 import { metadataPage, readPage, readTelegramPost, publicSourceUrl, urlKey } from "./core.ts";
 import { trace } from "./trace.ts";
 
@@ -215,4 +215,23 @@ Deno.test("publication order and identical text alone create no borrowing edge",
   const graph = provenanceGraph([root, "https://mirror.example.org/version"].map((url, i) => ({ id: String(i), url,
     access: "readable" as const, published: `2026-12-0${i + 1}T00:00:00Z`, sources: [] })), urlKey);
   equal(graph.edges, []);
+});
+
+Deno.test("an attribution verb cannot promote every nearby country or biography link", () => {
+  equal(directAttribution("Президент Франции поговорил с премьером Великобритании, сообщил корреспондент Александр Волков.", "Франции"), false);
+  equal(directAttribution("По данным Северного Агентства, опубликован документ.", "Северного Агентства"), true);
+  equal(directAttribution("Bridge Watch reported the original notice.", "Bridge Watch"), true);
+});
+Deno.test("an incoming author link can identify a named intermediary, while a body mention cannot", async () => {
+  const post="https://t.me/harbor_reporter/42", reference="https://press.example.org/warehouse";
+  const quote="The original warehouse evacuation notice explicitly describes the fire response and the emergency operation in Harbor District this morning.";
+  const pages=new Map([
+    [root,page(root,"District News",`<p>According to Elena Morozova, the warehouse fire was reported.</p><p>${quote}</p>`)],
+    [reference,page(reference,"Regional News",`<p>According to <a href="${post}">Elena Morozova</a>, the warehouse evacuation notice was published.</p>`)],
+    [post,page(post,"Harbor Reporter",`<p>${quote}</p>`)],
+  ]);
+  const result=await trace(input,async()=>{},adapters(pages,()=>[{url:reference}]));
+  const a=result.entries.find(p=>p.url===root),b=result.entries.find(p=>p.url===post);
+  ok(a&&b);const edge=result.provenance?.edges.find(e=>e.fromId===a!.id&&e.toId===b!.id&&e.basis==="named");
+  ok(edge?.identityEvidence?.includes(reference));
 });

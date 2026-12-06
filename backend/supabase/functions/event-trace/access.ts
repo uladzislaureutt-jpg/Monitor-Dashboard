@@ -16,6 +16,7 @@ const signal = (deadline: number, milliseconds = 9500) => AbortSignal.timeout(Ma
 
 export function accessConfigured() {
   return { telegram: Boolean(Deno.env.get("APIFY_API_KEY") || Deno.env.get("APIFY_TOKEN")),
+    web: Deno.env.get("EVENT_WEB_APIFY_ENABLED") === "true" && Boolean(Deno.env.get("APIFY_API_KEY") || Deno.env.get("APIFY_TOKEN")),
     brightRead: Deno.env.get("EVENT_BRIGHT_READ_ENABLED") === "true" && Boolean(Deno.env.get("EVENT_BRIGHT_DATA_API_KEY") || Deno.env.get("BRIGHT_DATA_API_KEY")), archive: true };
 }
 
@@ -116,10 +117,12 @@ async function apifyReserve(candidate: Candidate, deadline: number, session: Tra
         const post = telegramRecord(row, { url: target });
         return post && (!context || matchesEvent(post.title, post.excerpt, context.topic, context.variants)) ? [post] : [];
       });
+      records.sort((a, b) => (a.published || "").localeCompare(b.published || ""));
       const selected = records.slice(0, Math.max(0, 20 - Object.keys(session.pages).length));
       for (const post of selected) session.pages[urlKey(post.url)] = { ...post, accessProof: { method: "apify", url: post.url, runId: attempt.runId, checkedAt: new Date().toISOString() } };
       page = { ...metadataPage(candidate), listing: true, links: selected.map(post => ({ url: post.url, label: post.title, evidence: post.excerpt, publishedHint: post.published || undefined, kind: "related" })) };
       if (rows.length >= 20) attempt.reason = "channel_result_capped";
+      else if (records.length > selected.length) attempt.reason = "source_page_budget";
     }
     const result = page ? { ...page, accessProof: { method: isTelegram ? "apify" as const : "apify-web" as const, url: candidate.url, runId: attempt.runId, checkedAt: new Date().toISOString() } } : null;
     if (result) session.pages[urlKey(candidate.url)] = result;
@@ -194,7 +197,9 @@ export async function reserveRead(candidate: Candidate, original: Page, deadline
   if (original.access === "lead" && (original.text?.length || 0) >= 20 && !original.issue) return original;
   if (!publicArticleUrl(candidate.url)) return original;
   const config = accessConfigured(); const attempts = session.diagnostics.access;
-  if (config.telegram && ![404, 410].includes(original.transport?.status || 0)) {
+  const telegram = Boolean(telegramPostKey(candidate.url) || telegramChannelKey(candidate.url));
+  const actorDenied = attempts.some(a => a.actor === (telegram ? telegramActor : webActor) && /^apify_http_(?:401|402|403|429)$/.test(a.reason || ""));
+  if ((telegram ? config.telegram : config.web) && !actorDenied && ![404, 410].includes(original.transport?.status || 0)) {
     const page = await apifyReserve(candidate, deadline, session, save, through, from, context); if (page) return page;
     if (attempts.some(a => a.url === candidate.url && a.status === "pending")) return original;
   } else if (config.brightRead && ![404, 410].includes(original.transport?.status || 0) && attempts.filter(a => a.route === "bright").length < 2 &&

@@ -1,6 +1,6 @@
 // Shared JSON contracts. Keep this module independent of Deno and HTML-parser packages.
 export type AccessProof = { method: "apify" | "apify-web" | "bright" | "archive"; url: string; checkedAt: string; capturedAt?: string; runId?: string };
 export type AccessAttempt = { url: string; route: "apify" | "bright" | "archive"; status: "starting" | "pending" | "read" | "failed" | "uncertain" | "absent"; httpStatus?: number; reason?: string; runId?: string; datasetId?: string; costUsd?: number; actor?: string };
-export type QueryLog = { provider: "tavily" | "newscatcher" | "bright"; query: string; purpose: "source" | "coverage"; from?: string | null; through?: string | null; page?: number; received: number; accepted: number; status: "started" | "ok" | "failed" | "uncertain"; reason?: string };
+export type QueryLog = { provider: "tavily" | "newscatcher" | "bright"; query: string; purpose: "source" | "coverage"; from?: string | null; through?: string | null; page?: number; received: number; accepted: number; status: "started" | "ok" | "failed" | "uncertain"; reason?: string; dispatched?: boolean };
 export type Rejection = { url: string; reason: "event_mismatch" | "outside_window" | "place_mismatch" | "unavailable" | "listing" | "page_budget" };
 export type Diagnostics = { queries: QueryLog[]; access: AccessAttempt[]; rejected: Rejection[]; languages: string[]; newsCredits: number; limits: { pages: number; tavily: number; newscatcher: number; apify: number; brightRead: number }; pass: number };

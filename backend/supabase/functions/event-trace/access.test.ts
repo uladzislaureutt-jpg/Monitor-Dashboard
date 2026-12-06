@@ -78,3 +78,18 @@ Deno.test("a capture timestamp cannot establish the original publication time", 
     accessProof: { method: "archive" as const, url: "https://web.archive.org/web/20261203120000id_/https://news.example.org/story", capturedAt: "2026-12-03T12:00:00Z", checkedAt: "2026-12-06T10:00:00Z" } };
   equal(timeline([page], new Map(), { from: "2026-12-01", through: "2026-12-06" }).earliestId, null);
 });
+
+Deno.test("a known Apify run survives a crash between saving its start response and its handle", async () => {
+  const oldFetch = globalThis.fetch, oldKey = Deno.env.get("APIFY_API_KEY");
+  try {
+    Deno.env.set("APIFY_API_KEY", "test-key"); const state = createSession("test");
+    state.diagnostics.access.push({ url, route: "apify", status: "starting" });
+    state.operations["apify-start:" + urlKey(url)] = { status: "done", value: { data: { id: "ExistingRunId12345", defaultDatasetId: "ExistingDataset123" } } };
+    globalThis.fetch = async target => {
+      if (String(target).includes("/acts/")) throw Error("A second paid start is forbidden");
+      return String(target).includes("/actor-runs/") ? Response.json({ data: { status: "SUCCEEDED" } }) : Response.json([record()]);
+    };
+    const page = await reserveRead({ url }, metadataPage({ url }, "unavailable"), Date.now() + 20000, state, async () => {}, null);
+    equal(page.accessProof?.runId, "ExistingRunId12345");
+  } finally { globalThis.fetch = oldFetch; if (oldKey === undefined) Deno.env.delete("APIFY_API_KEY"); else Deno.env.set("APIFY_API_KEY", oldKey); }
+});

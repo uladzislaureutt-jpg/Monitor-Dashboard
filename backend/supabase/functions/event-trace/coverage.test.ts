@@ -97,3 +97,20 @@ Deno.test("continuation reuses paid searches and cached pages while recovering a
   ok(second.entries.some(entry => entry.url === original)); equal(second.continuation?.pass, 2);
   ok(second.search.tavily <= 5); equal(second.diagnostics?.access.length, 1);
 });
+
+Deno.test("a blocked foreign search result can be recovered, but its index timestamp is never used", async () => {
+  const url = "https://press.example.fr/notice";
+  const result = await trace(input, async () => {}, { ...adapters,
+    tavily: async () => [{ url, title: task, excerpt: task }],
+    reserveRead: async c => readPage(`<article><h1>${task}</h1><meta property="article:published_time" content="2026-12-02T10:20:30Z"><p>Elena Morozova and Ivan Petrov summit transcript was published with the complete text.</p></article>`, c.url, c),
+  });
+  equal(result.entries.map(p => [p.url, p.published]), [[url, "2026-12-02T10:20:30.000Z"]]);
+});
+Deno.test("a quoted predecessor may name its second participant after the short search lead", async () => {
+  const root = "https://press.example.org/summary", source = "https://source.example.org/document";
+  const title = "Elena Morozova and Ivan Petrov summit transcript";
+  const parent = readPage(`<article><h1>${title}</h1><p>According to <a href="${source}">the original transcript</a>, the summit was discussed.</p></article>`, root, {url:root});
+  const original = readPage(`<article><h1>Elena Morozova telephone conversation</h1><p>Elena Morozova opened the summit discussion. ${"A detailed preamble describes international affairs and the meeting agenda. ".repeat(9)} Ivan Petrov then answered with the full transcript of the summit conversation.</p></article>`, source, {url:source});
+  const result = await trace({...input,task:root},async()=>{}, {...adapters, openArticle:async c=>c.url===root?parent:original, eventModel:async()=>({queries:[title]})});
+  ok(result.entries.some(entry=>entry.url===source));
+});

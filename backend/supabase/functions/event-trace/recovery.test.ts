@@ -23,3 +23,11 @@ Deno.test("checkpoint failure prevents dispatch and continuation never resets a 
   error = ""; try { createSession("different input", { ...state, pass: 1 }); } catch (e) { error = (e as Error).message; }
   equal(error, "resume_unavailable");
 });
+
+Deno.test("known external jobs remain pollable after three passes without resetting the search budget", () => {
+  const state = createSession("input"); state.pass = 3;
+  state.diagnostics.access.push({ route: "apify", url: "https://t.me/channel/42", status: "pending", runId: "ExistingRunId12345" });
+  state.diagnostics.newsCredits = 40;
+  const next = createSession("input", state);
+  equal([next.pass, next.diagnostics.newsCredits, next.diagnostics.access.length], [3, 40, 1]);
+});

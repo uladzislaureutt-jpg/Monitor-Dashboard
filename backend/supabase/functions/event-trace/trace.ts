@@ -167,12 +167,15 @@ export async function trace(input: TraceInput,
     brightSearch: async (queries, country, dates, limit, attempt) => {
       const key = queryKey("bright", JSON.stringify([queries, country]), dates.from, dates.through);
       if (!session.operations[key] && session.diagnostics.queries.filter(q => q.provider === "bright").length >= 2) return { hits: [], failures: 0 };
+      const logs: QueryLog[] = session.operations[key] ? [] : queries.slice(0, 2).map(query => queryLog("bright", query, dates));
+      session.diagnostics.queries.push(...logs);
       try { return await once(session, key, saveJournal, async () => {
-        let index = 0; const logs: QueryLog[] = [];
+        let index = 0;
         const result = await actual.brightSearch(queries, country, dates, limit, () => {
-          attempt(); const log = queryLog("bright", queries[index++] || queries[0], dates); logs.push(log); session.diagnostics.queries.push(log);
+          attempt(); if (logs[index]) logs[index].dispatched = true; index++;
         });
-        for (const log of logs) { log.status = result.failures ? "failed" : "ok"; log.received = result.hits.length;
+        for (const log of logs) { log.status = !log.dispatched || result.failures ? "failed" : "ok"; log.received = log.dispatched ? result.hits.length : 0;
+          if (!log.dispatched) log.reason = "not_dispatched";
           log.accepted = result.hits.filter(h => matchesEvent(h.title || "", h.excerpt || "", topic, variants)).length; }
         return result;
       }); } catch { return { hits: [], failures: 1 }; }
@@ -183,7 +186,11 @@ export async function trace(input: TraceInput,
       let log = session.diagnostics.queries.find(q => queryKey(q.provider, q.query, q.from ?? null, q.through ?? null, q.page) === key);
       if (!log) { log = queryLog("newscatcher", focus.query, { from: focus.from, through: focus.through }, page); session.diagnostics.queries.push(log); }
       try {
-        const batch = await once(session, key, saveJournal, () => actual.newscatcherPage!(focus, page, limit, () => { attempt(); session.diagnostics.newsCredits += 5; }, account));
+        const observed = account ? { ...account, record: async (id: number, entry: Parameters<NewsAccounting["record"]>[1]) => {
+          if (log!.dispatched && entry.credits !== null) session.diagnostics.newsCredits += entry.credits - 5;
+          await account.record(id, entry);
+        } } : undefined;
+        const batch = await once(session, key, saveJournal, () => actual.newscatcherPage!(focus, page, limit, () => { log!.dispatched = true; attempt(); session.diagnostics.newsCredits += 5; }, observed));
         log.status = "ok"; log.received = batch.hits.length; log.accepted = rankNews(batch.hits, focus.groups, topic, variants, null).length;
         return batch;
       } catch (error) { log.status = "failed"; log.reason = safeFailure(error); throw error; }
@@ -210,8 +217,9 @@ export async function trace(input: TraceInput,
       return { ...entry, sources: [...sources, ...mentions] };
     }), urlKey);
     const records = session.diagnostics.queries;
-    const counts = { ...search, tavily: records.filter(q => q.provider === "tavily").length, brightData: records.filter(q => q.provider === "bright").length,
-      ...(records.some(q => q.provider === "newscatcher") ? { newscatcher: records.filter(q => q.provider === "newscatcher").length } : {}) };
+    const sent = (q: QueryLog) => q.dispatched || q.status === "started";
+    const counts = { ...search, tavily: records.filter(q => q.provider === "tavily").length, brightData: records.filter(q => q.provider === "bright" && sent(q)).length,
+      ...(records.some(q => q.provider === "newscatcher") ? { newscatcher: records.filter(q => q.provider === "newscatcher" && sent(q)).length } : {}) };
     const pending = pendingSources(session);
     return { ...evidence, checked: Object.keys(session.pages).length, search: counts,
       warnings: [...warnings], summary, summarySources, evidenceVersion: 2, provenance,
@@ -310,7 +318,9 @@ export async function trace(input: TraceInput,
         }
         continue;
       }
-      if (selected.length >= max || seen.size >= MAX_PAGES) continue;
+      const reserved = Math.min(6, session.diagnostics.access.filter(a => a.status === "pending" && telegramChannelKey(a.url)).length * 2);
+      const ceiling = candidate.linked || candidate.referenced || candidate.supplied ? MAX_PAGES : MAX_PAGES - reserved;
+      if (selected.length >= max || seen.size >= ceiling) continue;
       seen.add(key);
       selected.push({ ...candidate, url });
     }
@@ -325,6 +335,8 @@ export async function trace(input: TraceInput,
         const requested = urlKey(candidate.url);
         inspected.set(requested, page);
         inspected.set(urlKey(page.url), page);
+        if (page.access === "metadata" && matchesEvent(candidate.title || "", candidate.excerpt || "", topic, variants) &&
+            !session.candidates.some(row => urlKey(row.url) === requested)) session.candidates.push({ url: candidate.url, title: candidate.title, excerpt: candidate.excerpt });
         if (page.listing) {
           rejected(candidate.url, "listing");
           discover(page);
@@ -343,7 +355,7 @@ export async function trace(input: TraceInput,
   }
   function pageMatches(page: Page, contextual = false) {
     const roots = [...pages.values()].filter(seed => urls.some(url => (resolved.get(urlKey(url)) || urlKey(url)) === urlKey(seed.url)));
-    return matchesEvent(page.title, page.excerpt, topic, variants) || (contextual && matchesEvent(page.title, page.excerpt, topic, variants, { predecessor: true })) || (contextual && topicStems(topic).length < 2 && [...pages.values()].some(seed =>
+    return matchesEvent(page.title, page.excerpt, topic, variants) || (contextual && matchesEvent(page.title, page.text || page.excerpt, topic, variants, { predecessor: true })) || (contextual && topicStems(topic).length < 2 && [...pages.values()].some(seed =>
       urls.some(url => (resolved.get(urlKey(url)) || urlKey(url)) === urlKey(seed.url)) &&
       matchesEvent(page.title, page.excerpt, (seed.text || seed.excerpt).slice(0, 5000), variants, { ignorePlace: true, predecessor: true }))) || roots.some(seed =>
       hasSharedPassage(seed.text || seed.excerpt, page.text || page.excerpt));
@@ -367,9 +379,15 @@ export async function trace(input: TraceInput,
       const from = pages.get(source.from)!;
       const identity = (page: Page) => sourceIdentity(source.mention, page) || from.links.filter(link => link.kind === "channel" &&
         telegramChannelKey(link.url) === telegramPostKey(page.url)?.split("/")[0] && sourceIdentity(source.mention, { publisher: link.evidence || "", url: link.url }))
-        .map(link => `Telegram · ${link.url} · ${link.evidence}`).join("; ") || null;
-      const candidates = [...new Map([...inspected.values()].filter(page => page.access !== "metadata" && urlKey(page.url) !== source.from &&
+        .map(link => `Telegram · ${link.url} · ${link.evidence}`).join("; ") || [...pages.values()].flatMap(referrer => referrer.links.filter(link =>
+          (link.kind === "citation" || link.kind === "source_link") && urlKey(link.url) === urlKey(page.url) &&
+          sourceIdentity(source.mention, { publisher: link.label, url: link.url })).map(link => `${referrer.publisher} · ${referrer.url} · ${link.label}`)).join("; ") || null;
+      let candidates = [...new Map([...inspected.values()].filter(page => page.access !== "metadata" && urlKey(page.url) !== source.from &&
         isPublicationUrl(page.url) && identity(page) && pageMatches(page, true)).map(page => [urlKey(page.url), page])).values()];
+      if (candidates.length > 1) {
+        const quoted = candidates.filter(page => hasSharedPassage(from.text || from.excerpt, page.text || page.excerpt));
+        if (quoted.length === 1) candidates = quoted;
+      }
       if (candidates.length === 1) {
         const target = candidates[0];
         if (!pages.has(urlKey(target.url))) { remember(urlKey(target.url), target); admitted = true; }
@@ -430,7 +448,8 @@ export async function trace(input: TraceInput,
     const reader = actual.reserveRead || (actual === providers ? reserveRead : undefined);
     if (!reader) return;
     const candidates = [...new Map([...pages.values(), ...inspected.values()].filter(page => page.access !== "readable" && !page.listing &&
-      (pages.has(urlKey(page.url)) || telegramPostKey(page.url) || telegramChannelKey(page.url))).map(page => [urlKey(page.url), page])).values()]
+      (pages.has(urlKey(page.url)) || telegramPostKey(page.url) || telegramChannelKey(page.url) ||
+        session.candidates.some(row => urlKey(row.url) === urlKey(page.url)))).map(page => [urlKey(page.url), page])).values()]
       .sort((a, b) => Number(Boolean(telegramPostKey(b.url) || telegramChannelKey(b.url))) - Number(Boolean(telegramPostKey(a.url) || telegramChannelKey(a.url)))).slice(0, 5);
     for (const old of candidates) {
       if (deadline - Date.now() < 3500 || !parseBudget.allow()) { warnings.add("deadline"); break; }
@@ -499,7 +518,7 @@ export async function trace(input: TraceInput,
   const newsHits = await newsSearch;
   if (searchFocus && newsHits.length) {
     const incoming = rankNews(newsHits, searchFocus.groups, topic, variants, country);
-    await open(incoming.map(candidate => ({ url: candidate.url, indexed: true })), 5);
+    await open(incoming.map(candidate => ({ ...candidate, indexed: true })), 5);
   }
   await expandSources(true);
   await checkpoint("sources", snapshot());
@@ -547,6 +566,7 @@ export async function trace(input: TraceInput,
   if (deadline - Date.now() < 1500) warnings.add("deadline");
   if (session.diagnostics.access.some(a => a.status === "pending")) warnings.add("access_pending");
   if (session.diagnostics.access.some(a => a.status === "uncertain")) warnings.add("access_uncertain");
+  if (search.newscatcherStatus === "partial" || session.diagnostics.access.some(a => /capped|page_budget/.test(a.reason || ""))) warnings.add("coverage_limited");
   if (!tracedKnownLinks()) warnings.add("origin_unresolved");
   return snapshot();
 }
