@@ -114,3 +114,37 @@ Deno.test("a quoted predecessor may name its second participant after the short 
   const result = await trace({...input,task:root},async()=>{}, {...adapters, openArticle:async c=>c.url===root?parent:original, eventModel:async()=>({queries:[title]})});
   ok(result.entries.some(entry=>entry.url===source));
 });
+
+
+Deno.test("cross-script coverage requires independent name anchors and keeps foreign queries", () => {
+  const base = "Жеребьёвка отбора Евро-2028 в Белфасте";
+  equal(coverageQueries(base, [], [
+    { query: "Euro 2028 qualifying draw Belfast", language: "en" },
+    { query: "Euro 2028 Auslosung Belfast", language: "de" },
+    { query: "Belfast music festival", language: "en" },
+  ]).map(row => row.language), ["en", "de"]);
+});
+
+Deno.test("a descriptive blocked URL yields a search clue, never publisher text", async () => {
+  const blocked = "https://press.example.org/2025/03/river-bridge-evacuation-notice/";
+  const queries: string[] = [];
+  const result = await trace({ ...input, task: blocked }, async () => {}, { ...adapters,
+    tavily: async query => { queries.push(query); return []; } });
+  ok(queries.includes("river bridge evacuation notice"));
+  equal(result.entries.map(row => [row.access, row.published]), [["metadata", null]]);
+  equal(result.earliestId, null);
+});
+
+Deno.test("an index excerpt cannot turn an empty publisher response into a readable lead", () => {
+  const page = readPage("<html><title>Document</title></html>", "https://press.example.org/story",
+    { url: "https://press.example.org/story", title: task, excerpt: task });
+  equal(page.access, "metadata"); equal(page.excerpt, "");
+});
+
+Deno.test("exact Telegram embeds belong to the article, including embedded posts without anchors", () => {
+  const url = "https://press.example.org/story";
+  const page = readPage('<article><p>Официальное сообщение о закрытии моста.</p>' +
+    '<script async data-telegram-post="bridge_news/75" src="https://telegram.org/js/telegram-widget.js"></script>' +
+    '<aside><iframe src="https://t.me/another_news/99?embed=1"></iframe></aside></article>', url, { url });
+  equal(page.links.map(link => [link.url, link.kind]), [["https://t.me/bridge_news/75", "source_link"]]);
+});

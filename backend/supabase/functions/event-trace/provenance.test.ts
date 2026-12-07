@@ -159,8 +159,16 @@ Deno.test("the page budget leaves a visible unresolved predecessor rather than a
   const urls = [root, ...Array.from({ length: 24 }, (_, i) => `https://source${i}.example.org/notice`)];
   const pages = new Map(urls.map((url, index) => [url, page(url, `Bulletin ${index}`,
     index < urls.length - 1 ? `<p>According to <a href="${urls[index + 1]}">Bulletin ${index + 1}</a>, the warehouse was evacuated.</p>` : "<p>Original notice.</p>")]));
-  const result = await trace(input, async () => {}, adapters(pages));
-  equal(result.checked, 20);
+  const provider = adapters(pages);
+  let result = await trace(input, async () => {}, provider);
+  const retained = result.entries.map(entry => entry.url);
+  equal(result.checked, 7);
+  for (const expected of [14, 20]) {
+    ok(result.continuation?.available);
+    result = await trace(input, async () => {}, provider, undefined, structuredClone(result._session));
+    equal(result.checked, expected);
+    ok(retained.every(url => result.entries.some(entry => entry.url === url)));
+  }
   ok(result.provenance?.unresolved.some(source => source.reason === "budget"));
   equal(result.provenance?.terminalIds, []);
 });
@@ -235,3 +243,4 @@ Deno.test("an incoming author link can identify a named intermediary, while a bo
   ok(a&&b);const edge=result.provenance?.edges.find(e=>e.fromId===a!.id&&e.toId===b!.id&&e.basis==="named");
   ok(edge?.identityEvidence?.includes(reference));
 });
+

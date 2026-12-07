@@ -1,4 +1,4 @@
-import { matchesEvent, topicStems } from "./safety.ts";
+import { matchesEvent, topicStems, translatedAnchors } from "./safety.ts";
 import { plain } from "./core.ts";
 import type { NewsSearch } from "./newscatcher.ts";
 
@@ -8,7 +8,7 @@ export function coverageQueries(base: string, variants: string[], proposal: unkn
   const result: CoverageQuery[] = [];
   for (const row of rows) {
     const query = plain(row?.query, 300), language = plain(row?.language, 8).toLowerCase();
-    if (!/^[a-z]{2,3}(?:-[a-z]{2})?$/.test(language) || !matchesEvent(query, "", base, variants)) continue;
+    if (!/^[a-z]{2,3}(?:-[a-z]{2})?$/.test(language) || !(matchesEvent(query, "", base, variants) || translatedAnchors(query, base))) continue;
     if (!result.some(item => item.query === query)) result.push({ query, language });
   }
   const distinct: CoverageQuery[] = [], extra: CoverageQuery[] = [];
@@ -31,3 +31,4 @@ export function splitNews(focus: NewsSearch): [NewsSearch, NewsSearch] | null {
   const middle = Math.floor((from + through) / 2);
   return [{ ...focus, through: new Date(middle).toISOString() }, { ...focus, from: new Date(middle + 1).toISOString() }];
 }
+

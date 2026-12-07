@@ -5,7 +5,7 @@ export type { AccessProof, AccessAttempt, QueryLog, Diagnostics } from "./contra
 type Operation = { status: "started" | "done" | "failed"; value?: unknown; error?: string };
 export type TraceSession = {
   version: 1; pass: number; fingerprint: string; operations: Record<string, Operation>; pages: Record<string, Page>;
-  diagnostics: Diagnostics; candidates: Candidate[];
+  diagnostics: Diagnostics; candidates: Candidate[]; accepted?: string[];
 };
 export function pendingSources(session: TraceSession) { return session.diagnostics.access.filter(a => a.status === "pending" || a.status === "starting").length; }
 
@@ -49,3 +49,4 @@ export function safeFailure(error: unknown) {
   const code = error instanceof Error ? error.message : "";
   return /^(?:tavily|newscatcher|bright|apify)_[a-z_]+(?:_\d{3})?$/.test(code) ? code : "request_failed";
 }
+
