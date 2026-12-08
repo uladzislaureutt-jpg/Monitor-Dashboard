@@ -59,6 +59,9 @@ jobs:
       - name: Test source grouping in L-Monitor stories
         run: npm run test:story-newsrooms
 
+      - name: Test user presence tracking
+        run: npm run test:presence
+
       - name: Prepare pinned yt-dlp
         shell: pwsh
         run: |

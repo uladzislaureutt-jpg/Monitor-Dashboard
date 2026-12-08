@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "./i18n";
+import { createPresenceTracker, isPresenceInteraction } from "./presenceTracker";
 import type { MonitorAccessState, WorkroomProfile, WorkroomSession } from "./types";
 import {
   checkMonitorAccessRequest,
@@ -11,6 +12,8 @@ import {
   listMonitorAccess,
   loadAccessRequest,
   loadWorkroomConfig,
+  loadWorkroomSession,
+  recordMonitorPresence,
   requestMonitorAccess,
   requestPasswordRecovery,
   requestExistingUserMagicLink,
@@ -117,6 +120,32 @@ export function MonitorAccessProvider({ children }: { children: ReactNode }) {
     window.addEventListener("monitor:workroom-session-changed", onSessionChanged);
     return () => window.removeEventListener("monitor:workroom-session-changed", onSessionChanged);
   }, []);
+
+  useEffect(() => {
+    const userId = session?.userId;
+    if (loading || !userId || profile?.id !== userId || profile.status !== "active") return;
+    const tracker = createPresenceTracker(async (event) => {
+      const current = loadWorkroomSession();
+      if (!current || current.userId !== userId) throw new Error("PRESENCE_SESSION_CHANGED");
+      await recordMonitorPresence(loadWorkroomConfig(), current, event);
+    });
+    const open = () => { void tracker.open(); };
+    const interact = (event: Event) => {
+      if (isPresenceInteraction(event.isTrusted, document.visibilityState, document.hasFocus())) {
+        void tracker.open(); // Retry an unsuccessful opening, without recording background activity.
+        void tracker.activity();
+      }
+    };
+    open();
+    const events = ["pointerdown", "keydown", "wheel", "touchstart"];
+    for (const event of events) window.addEventListener(event, interact, { capture: true, passive: true });
+    window.addEventListener("online", open);
+    return () => {
+      for (const event of events) window.removeEventListener(event, interact, true);
+      window.removeEventListener("online", open);
+      tracker.dispose();
+    };
+  }, [loading, session?.userId, profile?.id, profile?.status]);
 
   async function setPreferredLocale(nextLocale: "ru" | "be") {
     setLocale(nextLocale);
