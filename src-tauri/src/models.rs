@@ -88,6 +88,8 @@ pub struct WorldBelarusPublication {
     pub kind: String,
     pub evidence: String,
     pub text_status: String,
+    #[serde(skip_deserializing)]
+    pub adds_to_source_day: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

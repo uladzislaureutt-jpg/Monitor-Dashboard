@@ -1162,7 +1162,13 @@ fn world_belarus_media(conn: &Connection, period_days: i64) -> Result<Vec<crate:
                 datetime(COALESCE(json_extract(card.value,'$.published_at'),json_extract(card.value,'$.observed_at'))) AS published
             FROM snapshot, json_each(snapshot.items) card WHERE card.type='object'
         )
-        SELECT item FROM cards
+        SELECT item, published >= datetime('now','-1 day') AND NOT EXISTS (
+            SELECT 1 FROM world_publication_ledger d
+            WHERE d.document_uid=cards.uid
+              AND datetime(COALESCE(d.published_at,d.first_observed_at))
+                  BETWEEN datetime('now','-1 day') AND datetime('now','+5 minutes')
+        ) AS adds_to_source_day
+        FROM cards
         WHERE published BETWEEN datetime('now','-'||?1||' days') AND datetime('now','+5 minutes')
             AND NOT EXISTS (SELECT 1 FROM moderation_flags f WHERE f.monitor_key='world_trends' AND f.document_uid=cards.uid)
             AND NOT EXISTS (SELECT 1 FROM moderation_exclusions e WHERE e.monitor_key='world_trends' AND e.document_uid=cards.uid)
@@ -1170,12 +1176,15 @@ fn world_belarus_media(conn: &Connection, period_days: i64) -> Result<Vec<crate:
     "#).map_err(|error| error.to_string())?;
     let mut seen = HashSet::new();
     let mut publications = Vec::new();
-    for raw in query.query_map([period_days], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())? {
-        let raw = raw.map_err(|error| error.to_string())?;
-        let Ok(card) = serde_json::from_str::<WorldBelarusPublication>(&raw) else { continue };
+    let rows = query.query_map([period_days], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))
+        .map_err(|error| error.to_string())?;
+    for row in rows {
+        let (raw, adds_to_source_day) = row.map_err(|error| error.to_string())?;
+        let Ok(mut card) = serde_json::from_str::<WorldBelarusPublication>(&raw) else { continue };
         if card.document_id.starts_with("wt-doc:") && card.url.starts_with("https://")
             && !card.information.trim().is_empty() && !card.reason.trim().is_empty()
             && !card.evidence.trim().is_empty() && seen.insert(card.document_id.clone()) {
+            card.adds_to_source_day = adds_to_source_day;
             publications.push(card);
         }
     }

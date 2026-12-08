@@ -19,6 +19,7 @@ export type WorldBelarusPublication = {
   publishedAt: string | null; observedAt: string; information: string; reason: string;
   kind: "fact" | "statement" | "analysis" | "unconfirmed"; evidence: string;
   textStatus: "full_text" | "excerpt" | "headline_lead" | "headline";
+  addsToSourceDay?: boolean;
 };
 
 export type RunSummary = {
