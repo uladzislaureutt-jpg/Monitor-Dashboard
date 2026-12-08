@@ -7,7 +7,7 @@ import { desktopApi } from "../api";
 import { WorldSourceCatalog } from "../components/WorldSourceCatalog";
 import { WorldBudgetPanel } from "../components/WorldBudgetPanel";
 import { AdminNotebook } from "../components/AdminNotebook";
-import { adminAccessAction, getAdminSnapshot, loadWorkroomConfig, publishDashboardFallback } from "../workroom";
+import { adminAccessAction, getAdminSnapshot, loadWorkroomConfig, loadWorkroomSession, publishDashboardFallback } from "../workroom";
 
 export function DataView({
   monitorKey,
@@ -63,6 +63,8 @@ export function DataView({
     active: be ? "актыўны" : "активен",
     suspended: be ? "прыпынены" : "приостановлен",
     lastLogin: be ? "Апошні ўваход" : "Последний вход",
+    lastActivity: be ? "Апошняя актыўнасць" : "Последняя активность",
+    lastAuthorization: be ? "Апошняя аўтарызацыя" : "Последняя авторизация",
     monitors: be ? "Даступнасць маніторынгаў" : "Доступность мониторингов",
     works: be ? "Працуе" : "Работает",
     maintenance: be ? "Тэхнічныя работы" : "Технические работы",
@@ -82,13 +84,27 @@ export function DataView({
   const [form, setForm] = useState(syncSettings);
   useEffect(() => setForm(syncSettings), [syncSettings]);
   useEffect(() => {
-    if (!access.profile.isAdmin) return;
+    if (!access.profile.isAdmin || adminBusy) return;
     let cancelled = false;
-    getAdminSnapshot(loadWorkroomConfig(), access.session).then(({ snapshot }) => {
-      if (!cancelled) setAdminSnapshot(snapshot);
-    }).catch((reason) => { if (!cancelled) setAdminError(String(reason)); });
-    return () => { cancelled = true; };
-  }, [access.profile.isAdmin, access.session.userId]);
+    let inFlight = false;
+    const userId = access.session.userId;
+    const poll = async () => {
+      if (cancelled || inFlight || document.visibilityState !== "visible") return;
+      const session = loadWorkroomSession();
+      if (!session || session.userId !== userId) return;
+      inFlight = true;
+      try {
+        const { snapshot } = await getAdminSnapshot(loadWorkroomConfig(), session);
+        if (!cancelled) { setAdminSnapshot(snapshot); setAdminError(""); }
+      } catch (reason) {
+        if (!cancelled) setAdminError(String(reason));
+      } finally { inFlight = false; }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 60_000);
+    document.addEventListener("visibilitychange", poll);
+    return () => { cancelled = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", poll); };
+  }, [access.profile.isAdmin, access.session.userId, adminBusy]);
   const formatDate = (value: string | null) => { if (!value) return "—"; const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString(formatLocale); };
   const formatMode = (value: boolean | null) => value === true ? t("data.modeDry") : value === false ? t("data.modeProduction") : t("data.modeUnknown");
   async function refreshAdmin() {
@@ -129,6 +145,8 @@ export function DataView({
     {access.profile.isAdmin && <section className="panel admin-access-panel">
       <div className="panel-head"><div><h3>{atx.title}</h3><p>{be ? "Одобрение новых операторов, роли и режим технических работ." : "Одобрение новых операторов, роли и режим технических работ."}</p></div><button className="secondary-button" disabled={adminBusy} onClick={refreshAdmin}>{adminBusy ? "…" : atx.refresh}</button></div>
       {adminError && <div className="notice error">{adminError}</div>}
+      {adminSnapshot && !adminSnapshot.presenceAvailable && <p className="muted">{be ? "Даныя пра наведванне часова недаступныя." : "Данные о посещениях временно недоступны."}</p>}
+      <p className="muted">{be ? "Даты ўваходу і актыўнасці з’яўляюцца пасля абнаўлення праграмы ў карыстальніка; — азначае, што падзея яшчэ не зафіксаваная." : "Даты входа и активности появляются после обновления приложения у пользователя; — означает, что событие ещё не зафиксировано."}</p>
       <div className="admin-access-grid">
         <div className="admin-access-block"><h4>{atx.pending}</h4>{(adminSnapshot?.requests.filter((item) => item.status === "pending").length ?? 0) === 0 ? <p className="muted">{atx.noRequests}</p> : adminSnapshot?.requests.filter((item) => item.status === "pending").map((item) => <div className="admin-request-row" key={item.id}><div><b>{item.displayName}</b><span>{item.email} · {item.locale.toUpperCase()}</span></div><div><button className="primary-button small-button" disabled={adminBusy} onClick={() => adminAction({ action: "review_request", request_id: item.id, decision: "approved" })}>{atx.approve}</button><button className="ghost-button small-button" disabled={adminBusy} onClick={() => adminAction({ action: "review_request", request_id: item.id, decision: "rejected" })}>{atx.reject}</button><button className="text-danger small-button" disabled={adminBusy} onClick={() => { if (window.confirm(atx.deleteRequestConfirm)) void adminAction({ action: "delete_request", request_id: item.id }); }}>{atx.delete}</button></div></div>)}</div>
         <div className="admin-access-block"><h4>{atx.monitors}</h4>{adminSnapshot?.monitors.map((item) => <div className="admin-monitor-row" key={item.monitorKey}><div><b>{item.monitorKey === "social_economic" ? "SEP-Monitor" : item.monitorKey === "lukashenko" ? "L-Monitor" : item.monitorKey === "world_trends" ? "World Trends" : item.monitorKey === "w_review" ? "W-Review" : item.monitorKey === "event_trace" ? (be ? "Падзея" : "Событие") : item.monitorKey === "tiktok" ? (be ? "Сеткі" : "Сети") : item.monitorKey}</b><span>{item.enabled ? atx.works : atx.maintenance}</span></div><label className="toggle-label"><input type="checkbox" checked={item.enabled} disabled={adminBusy} onChange={(e) => adminAction({ action: "set_monitor", monitor_key: item.monitorKey, enabled: e.target.checked, maintenance_message_ru: item.maintenanceMessageRu, maintenance_message_be: item.maintenanceMessageBe })} /><span>{item.enabled ? atx.works : atx.maintenance}</span></label></div>)}</div>
@@ -136,7 +154,7 @@ export function DataView({
       <div className="admin-user-list"><h4>{atx.users}</h4><p className="admin-user-access-note">{be ? "Персанальныя правы можна задаваць загадзя. Яны дзейнічаюць толькі калі адпаведны маніторынг глабальна ўключаны вышэй." : "Персональные права можно назначать заранее. Они действуют только когда соответствующий мониторинг глобально включён выше."}</p>{adminSnapshot?.users.map((item) => {
         const monitorItems = adminSnapshot.monitors;
         return <div className="admin-user-row" key={item.id}>
-          <div className="admin-user-main"><b>{item.displayName}</b><span>{item.email} · {item.status === "active" ? atx.active : atx.suspended}{item.lastSignInAt ? ` · ${atx.lastLogin}: ${formatDate(item.lastSignInAt)}` : ""}</span></div>
+          <div className="admin-user-main"><b>{item.displayName}</b><span>{item.email} · {item.status === "active" ? atx.active : atx.suspended}</span><span>{atx.lastLogin}: {formatDate(item.lastOpenedAt)}</span><span>{atx.lastActivity}: {formatDate(item.lastActiveAt)}</span><span>{atx.lastAuthorization}: {formatDate(item.lastSignInAt)}</span></div>
           <div className="admin-user-monitor-access" aria-label={atx.personalMonitors}>
             {item.isAdmin
               ? <span className="muted">{be ? "Усе маніторынгі" : "Все мониторинги"}</span>

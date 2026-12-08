@@ -257,6 +257,8 @@ export type AdminUser = {
   locale: "ru" | "be";
   createdAt: string;
   lastSignInAt: string | null;
+  lastOpenedAt: string | null;
+  lastActiveAt: string | null;
 };
 
 export type AdminAuditItem = {
@@ -274,6 +276,7 @@ export type AdminUserMonitorAccess = {
 };
 
 export type AdminSnapshot = {
+  presenceAvailable?: boolean;
   requests: AdminAccessRequest[];
   users: AdminUser[];
   monitors: MonitorAccessState[];

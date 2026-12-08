@@ -701,6 +701,17 @@ export async function listMonitorAccess(config: WorkroomConfig, session: Workroo
   };
 }
 
+export async function recordMonitorPresence(config: WorkroomConfig, session: WorkroomSession, event: "open" | "activity") {
+  assertConfigured(config);
+  // Presence is best effort: never refresh or clear a login session from telemetry.
+  if (session.expiresAt <= Date.now()) throw new Error("PRESENCE_SESSION_EXPIRED");
+  const payload = await invoke<Record<string, unknown>>("call_supabase_edge", {
+    baseUrl: normalizeBaseUrl(config.url), anonKey: config.anonKey, slug: "monitor-presence",
+    accessToken: session.accessToken, body: { event },
+  });
+  if (payload.ok !== true) throw new Error("PRESENCE_WRITE_FAILED");
+}
+
 export async function adminAccessAction(config: WorkroomConfig, session: WorkroomSession, body: Record<string, unknown>) {
   const { payload, session: active } = await edgeRequest(config, "monitor-admin", body, session);
   return { payload, session: active! };
@@ -727,6 +738,8 @@ export async function getAdminSnapshot(config: WorkroomConfig, session: Workroom
     locale: row.locale === "be" ? "be" as const : "ru" as const,
     createdAt: String(row.created_at ?? ""),
     lastSignInAt: row.last_sign_in_at ? String(row.last_sign_in_at) : null,
+    lastOpenedAt: row.last_opened_at ? String(row.last_opened_at) : null,
+    lastActiveAt: row.last_active_at ? String(row.last_active_at) : null,
   }));
   const monitors = (Array.isArray(payload.monitors) ? payload.monitors : []).map((row: any) => monitorAccessFromRow(row));
   const userMonitors = (Array.isArray(payload.user_monitors) ? payload.user_monitors : []).map((row: any) => ({
@@ -741,6 +754,6 @@ export async function getAdminSnapshot(config: WorkroomConfig, session: Workroom
     monitorKey: row.monitor_key ? String(row.monitor_key) : null,
     createdAt: String(row.created_at ?? ""),
   }));
-  const snapshot: AdminSnapshot = { requests, users, monitors, userMonitors, audit };
+  const snapshot: AdminSnapshot = { requests, users, monitors, userMonitors, audit, presenceAvailable: payload.presence_available === true };
   return { snapshot, session: active };
 }
