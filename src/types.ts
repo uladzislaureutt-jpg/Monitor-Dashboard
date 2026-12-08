@@ -12,6 +12,13 @@ export type WorldTrendSummary = {
 };
 export type WorldTrendsOverview = {
   generatedAt: string | null; sources: WorldSourceStats[]; trends: WorldTrendSummary[];
+  belarusMedia?: WorldBelarusPublication[];
+};
+export type WorldBelarusPublication = {
+  documentId: string; source: string; title: string; url: string;
+  publishedAt: string | null; observedAt: string; information: string; reason: string;
+  kind: "fact" | "statement" | "analysis" | "unconfirmed"; evidence: string;
+  textStatus: "full_text" | "excerpt" | "headline_lead" | "headline";
 };
 
 export type RunSummary = {

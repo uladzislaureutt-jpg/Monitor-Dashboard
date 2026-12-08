@@ -42,5 +42,9 @@
   {
     "name": "The Wall Street Journal",
     "domain": "wsj.com"
+  },
+  {
+    "name": "PAP",
+    "domain": "infopakiety.pap.pl"
   }
 ]

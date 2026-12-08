@@ -1,10 +1,39 @@
 import { useEffect, useState } from "react";
 import { desktopApi } from "../api";
-import type { DashboardOverview, PublicationSummary, WorldSourceStats, WorldTrendsOverview } from "../types";
+import type { DashboardOverview, PublicationSummary, WorldBelarusPublication, WorldSourceStats, WorldTrendsOverview } from "../types";
 import { useI18n } from "../i18n";
 import { PublicationCard } from "../components/PublicationCard";
 import { VisualStories } from "../components/VisualStories";
 import catalog from "../worldSources.json";
+
+function BelarusMedia({ items }: { items: WorldBelarusPublication[] }) {
+  const { locale, formatLocale } = useI18n();
+  if (!items.length) return null;
+  const be = locale === "be";
+  const types = be
+    ? { fact: "Паведамленне рэдакцыі", statement: "Заява", analysis: "Аўтарскі аналіз", unconfirmed: "Непацверджанае паведамленне" }
+    : { fact: "Сообщение редакции", statement: "Заявление", analysis: "Авторский анализ", unconfirmed: "Неподтверждённое сообщение" };
+  const access = be
+    ? { full_text: "Поўны тэкст захаваны", excerpt: "Даступны фрагмент", headline_lead: "Даступныя загаловак і лід", headline: "Даступны загаловак" }
+    : { full_text: "Полный текст сохранён", excerpt: "Доступен фрагмент", headline_lead: "Доступны заголовок и лид", headline: "Доступен заголовок" };
+  return <section className="panel world-trends-panel" aria-labelledby="world-belarus-title">
+    <div className="panel-head"><h3 id="world-belarus-title">{be ? "Беларусь у выбраных сусветных СМІ" : "Беларусь в выбранных мировых СМИ"}</h3></div>
+    <div className="story-list world-story-list">
+      {items.map(item => {
+        const time = item.publishedAt ?? item.observedAt;
+        return <article className="story-card world-story-card" key={item.documentId}>
+          <div className="world-trend-meta"><span>{item.source} · {types[item.kind]}</span>
+            <time dateTime={time}>{!item.publishedAt && (be ? "Знойдзена " : "Найдено ")}
+              {new Date(time).toLocaleDateString(formatLocale, { dateStyle: "medium", timeZone: "Europe/Minsk" })}
+            </time></div>
+          <h4 className="story-title">{item.information}</h4>
+          <p className="world-trend-summary"><strong>{be ? "Падстава для ўключэння" : "Основание включения"}</strong> · {item.reason}</p>
+          <div className="story-related"><button onClick={() => void desktopApi.openUrl(item.url)}><span>{access[item.textStatus]}</span><b>{item.title}</b></button></div>
+        </article>;
+      })}
+    </div>
+  </section>;
+}
 
 function SourceHeadlines({ source, revision }: { source: WorldSourceStats; revision: string | null }) {
   const { locale } = useI18n();
@@ -88,6 +117,7 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
         <div className="world-source-list">{sources.map(source => <SourceHeadlines key={source.id} source={source} revision={`${overview?.generatedAt ?? ""}:${revision}`} />)}</div>
       </article>
     </section>
+    <BelarusMedia items={overview?.belarusMedia ?? []} />
     <section className="panel recent-panel"><div className="panel-head"><div><h3>{be ? "Апошнія матэрыялы" : "Последние материалы"}</h3><p>{be ? "Адабраныя публікацыі пацверджаных трэндаў. Архіў і даступныя поўныя тэксты захоўваюцца ў праграме бестэрмінова." : "Отобранные публикации подтверждённых трендов. Архив и доступные полные тексты сохраняются в приложении бессрочно."}</p></div><button className="secondary-button" onClick={onOpenArchive}>{be ? "Перайсці ў архіў" : "Перейти в архив"}</button></div><div className="recent-list">{(data?.recent ?? []).map(item => <PublicationCard key={item.id} item={item} compact />)}{!loading && !data?.recent.length && <div className="empty-state">{be ? "Публікацый пакуль няма." : "Публикаций пока нет."}</div>}</div></section>
   </div>;
 }

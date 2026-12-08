@@ -26,6 +26,36 @@ fn zip_bundle(dir:&std::path::Path,value:&Value)->PathBuf{
  z.finish().unwrap();p
 }
 
+#[test]
+fn belarus_card_is_imported_without_trends_and_respects_period_and_empty_updates() {
+ let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
+ let mut bundle=package(&path,1,0,12);
+ let published=package(&path,2,2,12)["manifest"]["run"]["started_at"].clone();
+ bundle["publications"]=json!([]);
+ bundle["trends"]=json!([]);
+ bundle["run_metrics"]["final_publications"]=json!(0);
+ bundle["run_metrics"]["belarus_media"]=json!([{
+  "document_id":"wt-doc:belarus","source":"PAP","title":"Białoruś zmienia zasady",
+  "url":"https://infopakiety.pap.pl/aktualnosci/news,123,belarus","published_at":published,
+  "observed_at":published,"information":"В Беларуси изменились правила пропуска.",
+  "reason":"Публикация сообщает о конкретном изменении правил.","kind":"fact",
+  "text_status":"headline_lead","evidence":"Białoruś zmienia zasady"
+ }]);
+ importer::import_bundle(&path,&zip_bundle(&dir,&bundle)).unwrap();
+ let today=db::world_trends_overview(&path,1).unwrap();
+ assert!(today.belarus_media.is_empty());
+ let days=db::world_trends_overview(&path,3).unwrap();
+ assert!(days.trends.is_empty());
+ assert_eq!(days.belarus_media.len(),1);
+ assert_eq!(days.belarus_media[0].source,"PAP");
+ bundle["manifest"]["run"]["run_number"]=json!(2);
+ bundle["manifest"]["run"]["github_run_id"]=json!("2");
+ bundle["run_metrics"]["belarus_media"]=json!([]);
+ importer::import_bundle(&path,&zip_bundle(&dir,&bundle)).unwrap();
+ assert!(db::world_trends_overview(&path,7).unwrap().belarus_media.is_empty());
+ fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]fn translated_lead_is_displayed_and_searchable_while_original_and_reimport_are_preserved(){
  let dir=temp();let path=dir.join("db.sqlite");db::initialize_database(&path).unwrap();
  let mut v=package(&path,1,0,11);let original="The vote allows exports to 36 countries.";v["publications"][0]["publication"]["excerpt"]=json!(original);

@@ -71,6 +71,23 @@ pub struct WorldTrendsOverview {
     pub generated_at: Option<String>,
     pub sources: Vec<WorldSourceStats>,
     pub trends: Vec<WorldTrendSummary>,
+    pub belarus_media: Vec<WorldBelarusPublication>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct WorldBelarusPublication {
+    pub document_id: String,
+    pub source: String,
+    pub title: String,
+    pub url: String,
+    pub published_at: Option<String>,
+    pub observed_at: String,
+    pub information: String,
+    pub reason: String,
+    pub kind: String,
+    pub evidence: String,
+    pub text_status: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
