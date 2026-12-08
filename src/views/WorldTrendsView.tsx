@@ -1,12 +1,43 @@
 import { useEffect, useState } from "react";
 import { desktopApi } from "../api";
-import type { DashboardOverview, PublicationSummary, WorldSourceStats, WorldTrendsOverview } from "../types";
+import type { DashboardOverview, PublicationSummary, WorldBelarusPublication, WorldSourceStats, WorldTrendsOverview } from "../types";
 import { useI18n } from "../i18n";
 import { PublicationCard } from "../components/PublicationCard";
 import { VisualStories } from "../components/VisualStories";
 import catalog from "../worldSources.json";
 
-function SourceHeadlines({ source, revision }: { source: WorldSourceStats; revision: string | null }) {
+function BelarusMedia({ items }: { items: WorldBelarusPublication[] }) {
+  const { locale, formatLocale } = useI18n();
+  if (!items.length) return null;
+  const be = locale === "be";
+  const types = be
+    ? { fact: "Паведамленне рэдакцыі", statement: "Заява", analysis: "Аўтарскі аналіз", unconfirmed: "Непацверджанае паведамленне" }
+    : { fact: "Сообщение редакции", statement: "Заявление", analysis: "Авторский анализ", unconfirmed: "Неподтверждённое сообщение" };
+  const access = be
+    ? { full_text: "Поўны тэкст захаваны", excerpt: "Даступны фрагмент", headline_lead: "Даступныя загаловак і лід", headline: "Даступны загаловак" }
+    : { full_text: "Полный текст сохранён", excerpt: "Доступен фрагмент", headline_lead: "Доступны заголовок и лид", headline: "Доступен заголовок" };
+  return <section className="panel world-trends-panel" aria-labelledby="world-belarus-title">
+    <div className="panel-head"><h3 id="world-belarus-title">{be ? "Беларусь у выбраных сусветных СМІ" : "Беларусь в выбранных мировых СМИ"}</h3></div>
+    <div className="story-list world-story-list">
+      {items.map(item => {
+        const time = item.publishedAt ?? item.observedAt;
+        return <article className="story-card world-story-card" key={item.documentId}>
+          <div className="world-trend-meta"><span>{item.source} · {types[item.kind]}</span>
+            <time dateTime={time}>{!item.publishedAt && (be ? "Знойдзена " : "Найдено ")}
+              {new Date(time).toLocaleDateString(formatLocale, { dateStyle: "medium", timeZone: "Europe/Minsk" })}
+            </time></div>
+          <h4 className="story-title">{item.information}</h4>
+          <p className="world-trend-summary"><strong>{be ? "Падстава для ўключэння" : "Основание включения"}</strong> · {item.reason}</p>
+          <div className="story-related"><button onClick={() => void desktopApi.openUrl(item.url)}><span>{access[item.textStatus]}</span><b>{item.title}</b></button></div>
+        </article>;
+      })}
+    </div>
+  </section>;
+}
+
+function SourceHeadlines({ source, belarusItems, revision }: {
+  source: WorldSourceStats; belarusItems: WorldBelarusPublication[]; revision: string | null;
+}) {
   const { locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PublicationSummary[]>([]);
@@ -14,9 +45,11 @@ function SourceHeadlines({ source, revision }: { source: WorldSourceStats; revis
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [offset, setOffset] = useState(0);
-  useEffect(() => { setItems([]); setOffset(0); }, [revision, source.name]);
   useEffect(() => {
-    if (!open || items.length > offset) return;
+    setItems([]); setOffset(0); setTotal(0); setError(""); setLoading(false);
+  }, [revision, source.name, source.day]);
+  useEffect(() => {
+    if (!open || !source.day || items.length > offset) return;
     let cancelled = false;
     setLoading(true); setError("");
     desktopApi.archive({ monitorKey: "world_trends", source: source.name, periodDays: 1, limit: 50, offset })
@@ -24,14 +57,15 @@ function SourceHeadlines({ source, revision }: { source: WorldSourceStats; revis
       .catch(reason => { if (!cancelled) setError(String(reason)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, offset, revision, source.name]);
+  }, [open, offset, revision, source.name, source.day]);
   return <details className="world-source-headlines" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary><span className="world-source-arrow" aria-hidden="true">›</span><b>{source.name}</b><strong>{source.day}</strong></summary>
+    <summary><span className="world-source-arrow" aria-hidden="true">›</span><b>{source.name}</b><strong>{source.day + belarusItems.length}</strong></summary>
     {open && <div className="world-source-articles">
+      {belarusItems.map(item => <button key={item.documentId} className="world-headline" onClick={() => void desktopApi.openUrl(item.url)}>{item.title}</button>)}
       {items.map(item => <button key={item.documentUid} className="world-headline" onClick={() => void desktopApi.openUrl(item.url)}>{item.title}</button>)}
       {error && <p role="alert" className="notice error">{error}</p>}
       {loading && <p className="muted">{locale === "be" ? "Загрузка…" : "Загрузка…"}</p>}
-      {!loading && !error && !items.length && <p className="muted">{locale === "be" ? "За апошнія суткі публікацый няма." : "За последние сутки публикаций нет."}</p>}
+      {!loading && !error && !items.length && !belarusItems.length && <p className="muted">{locale === "be" ? "За апошнія суткі публікацый няма." : "За последние сутки публикаций нет."}</p>}
       {!loading && items.length < total && <button className="secondary-button small-button" onClick={() => setOffset(items.length)}>{locale === "be" ? "Яшчэ 50" : "Ещё 50"}</button>}
     </div>}
   </details>;
@@ -65,6 +99,10 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
     return () => { cancelled = true; };
   }, [period, revision]);
   const sources = overview?.sources.length ? overview.sources : catalog.map((source, index) => ({ id: -index - 1, name: source.name, domain: source.domain, day: 0, week: 0, month: 0, year: 0, allTime: 0 }));
+  const sourceRows = sources.map(source => ({
+    source,
+    belarusItems: (overview?.belarusMedia ?? []).filter(item => item.source === source.name && item.addsToSourceDay),
+  })).filter(({ source, belarusItems }) => source.day > 0 || belarusItems.length > 0);
   const updated = overview?.generatedAt ? new Date(overview.generatedAt).toLocaleString(formatLocale, { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Minsk" }) : null;
   return <div className="view-stack world-trends-view">
     <section className="view-heading world-heading"><div><div className="eyebrow dark">WORLD TRENDS</div><h2>{be ? "Сусветны інфармацыйны парадак дня" : "Мировая информационная повестка"}</h2><p>{sources.length} {be ? "рэдакцый · трэнд пацвярджаюць не менш за тры" : "редакций · тренд подтверждают не менее трёх"}{updated && <> · {updated} {be ? "па Мінску" : "по Минску"}</>}</p></div><button className="secondary-button" disabled={syncBusy} onClick={onSync}>{syncBusy ? (be ? "Абнаўленне…" : "Обновление…") : (be ? "Абнавіць" : "Обновить")}</button></section>
@@ -84,10 +122,13 @@ export function WorldTrendsView({ data, loading, onOpenArchive, onSync, syncBusy
         </div>
       </article>
       <article className="panel world-publications-panel" aria-label={be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}>
-        <div className="panel-head"><div><h3>{be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}</h3><p>{be ? "Удзельнікі трэндаў за 24 гадзіны. Без даты публікацыі — паводле першага выяўлення." : "Участники трендов за 24 часа. Без даты публикации — по первому обнаружению."}</p></div></div>
-        <div className="world-source-list">{sources.map(source => <SourceHeadlines key={source.id} source={source} revision={`${overview?.generatedAt ?? ""}:${revision}`} />)}</div>
+        <div className="panel-head"><div><h3>{be ? "Публікацыі ў крыніцах" : "Публикации в источниках"}</h3><p>{be ? "Трэнды і матэрыялы пра Беларусь за 24 гадзіны. Без даты публікацыі — паводле першага выяўлення." : "Тренды и материалы о Беларуси за 24 часа. Без даты публикации — по первому обнаружению."}</p></div></div>
+        <div className="world-source-list">{sourceRows.map(({ source, belarusItems }) => <SourceHeadlines key={source.id} source={source} belarusItems={belarusItems} revision={`${overview?.generatedAt ?? ""}:${revision}`} />)}
+          {!sourceRows.length && !fetching && overview && <p className="muted">{be ? "За апошнія 24 гадзіны публікацый няма." : "За последние 24 часа публикаций нет."}</p>}
+        </div>
       </article>
     </section>
+    <BelarusMedia items={overview?.belarusMedia ?? []} />
     <section className="panel recent-panel"><div className="panel-head"><div><h3>{be ? "Апошнія матэрыялы" : "Последние материалы"}</h3><p>{be ? "Адабраныя публікацыі пацверджаных трэндаў. Архіў і даступныя поўныя тэксты захоўваюцца ў праграме бестэрмінова." : "Отобранные публикации подтверждённых трендов. Архив и доступные полные тексты сохраняются в приложении бессрочно."}</p></div><button className="secondary-button" onClick={onOpenArchive}>{be ? "Перайсці ў архіў" : "Перейти в архив"}</button></div><div className="recent-list">{(data?.recent ?? []).map(item => <PublicationCard key={item.id} item={item} compact />)}{!loading && !data?.recent.length && <div className="empty-state">{be ? "Публікацый пакуль няма." : "Публикаций пока нет."}</div>}</div></section>
   </div>;
 }

@@ -1133,7 +1133,52 @@ pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::mod
             trends.push(WorldTrendSummary{id,title,summary,source_count,last_seen_at,publications});
         }
     }
-    Ok(WorldTrendsOverview{generated_at,sources,trends})
+    let belarus_media = world_belarus_media(&conn, period_days)?;
+    Ok(WorldTrendsOverview{generated_at,sources,trends,belarus_media})
+}
+
+fn world_belarus_media(conn: &Connection, period_days: i64) -> Result<Vec<crate::models::WorldBelarusPublication>, String> {
+    use crate::models::WorldBelarusPublication;
+    let mut query = conn.prepare(r#"
+        WITH snapshot AS (
+            SELECT json_extract(r.run_metrics_json,'$.belarus_media') AS items
+            FROM runs r JOIN monitors m ON m.id=r.monitor_id
+            WHERE m.monitor_key='world_trends' AND r.dry_run=0
+                AND json_type(r.run_metrics_json,'$.belarus_media')='array'
+            ORDER BY datetime(COALESCE(r.started_at,r.imported_at)) DESC,r.run_number DESC,r.id DESC
+            LIMIT 1
+        ), cards AS (
+            SELECT card.value AS item, json_extract(card.value,'$.document_id') AS uid,
+                datetime(COALESCE(json_extract(card.value,'$.published_at'),json_extract(card.value,'$.observed_at'))) AS published
+            FROM snapshot, json_each(snapshot.items) card WHERE card.type='object'
+        )
+        SELECT item, published >= datetime('now','-1 day') AND NOT EXISTS (
+            SELECT 1 FROM world_publication_ledger d
+            WHERE d.document_uid=cards.uid
+              AND datetime(COALESCE(d.published_at,d.first_observed_at))
+                  BETWEEN datetime('now','-1 day') AND datetime('now','+5 minutes')
+        ) AS adds_to_source_day
+        FROM cards
+        WHERE published BETWEEN datetime('now','-'||?1||' days') AND datetime('now','+5 minutes')
+            AND NOT EXISTS (SELECT 1 FROM moderation_flags f WHERE f.monitor_key='world_trends' AND f.document_uid=cards.uid)
+            AND NOT EXISTS (SELECT 1 FROM moderation_exclusions e WHERE e.monitor_key='world_trends' AND e.document_uid=cards.uid)
+        ORDER BY published DESC,uid LIMIT 200
+    "#).map_err(|error| error.to_string())?;
+    let mut seen = HashSet::new();
+    let mut publications = Vec::new();
+    let rows = query.query_map([period_days], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))
+        .map_err(|error| error.to_string())?;
+    for row in rows {
+        let (raw, adds_to_source_day) = row.map_err(|error| error.to_string())?;
+        let Ok(mut card) = serde_json::from_str::<WorldBelarusPublication>(&raw) else { continue };
+        if card.document_id.starts_with("wt-doc:") && card.url.starts_with("https://")
+            && !card.information.trim().is_empty() && !card.reason.trim().is_empty()
+            && !card.evidence.trim().is_empty() && seen.insert(card.document_id.clone()) {
+            card.adds_to_source_day = adds_to_source_day;
+            publications.push(card);
+        }
+    }
+    Ok(publications)
 }
 
 pub fn list_sources(path: &Path, monitor_key: &str, period_days: Option<i64>) -> Result<Vec<SourceSummary>, String> {
