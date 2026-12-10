@@ -200,14 +200,33 @@ export function cloudflareConfigured(): boolean {
   return Boolean(Deno.env.get("EVENT_CLOUDFLARE_ACCOUNT_ID") && Deno.env.get("EVENT_CLOUDFLARE_API_TOKEN"));
 }
 
-export async function eventModel(system: string, input: unknown, deadline: number, maxMillis: number, maxTokens: number) {
+function eventCredentials() {
   const account = Deno.env.get("EVENT_CLOUDFLARE_ACCOUNT_ID");
   const token = Deno.env.get("EVENT_CLOUDFLARE_API_TOKEN");
   if (!account || !token || !/^[0-9a-f]{32}$/i.test(account)) return null;
   // Separate account is a runtime guard as well as a separate secret.
   const reviewAccounts = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID_2", "CLOUDFLARE_SECONDARY_ACCOUNT_ID",
     "CLOUDFLARE_BACKUP_ACCOUNT_ID", "CLOUDFLARE_W_REVIEW_ACCOUNT_ID"].map((key) => Deno.env.get(key)?.toLowerCase());
-  if (reviewAccounts.includes(account.toLowerCase())) return null;
+  return reviewAccounts.includes(account.toLowerCase()) ? null : { account, token };
+}
+
+export async function translateQuery(text: string, from: string, to: string, deadline: number) {
+  const credentials = eventCredentials();
+  if (!credentials) return null;
+  const reply = await fetch(`https://api.cloudflare.com/client/v4/accounts/${credentials.account}/ai/run/@cf/meta/m2m100-1.2b`, {
+    method: "POST", redirect: "error", signal: deadlineSignal(deadline, 4500),
+    headers: { Authorization: "Bearer " + credentials.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: plain(text, 240), source_lang: from, target_lang: to }),
+  });
+  if (!reply.ok) { await reply.body?.cancel(); throw Error("translation_unavailable"); }
+  const result = (await reply.json()).result;
+  return typeof result?.translated_text === "string" ? plain(result.translated_text, 300) || null : null;
+}
+
+export async function eventModel(system: string, input: unknown, deadline: number, maxMillis: number, maxTokens: number) {
+  const credentials = eventCredentials();
+  if (!credentials) return null;
+  const { account, token } = credentials;
   try {
     const reply = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${cfModel}`, {
       method: "POST", redirect: "error", signal: deadlineSignal(deadline, maxMillis),

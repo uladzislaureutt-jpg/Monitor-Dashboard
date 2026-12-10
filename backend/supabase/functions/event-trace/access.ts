@@ -1,6 +1,6 @@
 import { isShareLink } from "./attribution.ts";
 import { metadataPage, plain, publicArticleUrl, publicSourceUrl, publicationDate, readPage, readTelegramPost, redirectedToHome, telegramChannelKey, telegramPostKey, urlKey, type Candidate, type Page } from "./core.ts";
-import { matchesEvent, topicStems } from "./safety.ts";
+import { matchesEvent } from "./safety.ts";
 import { downloadHtml, type Progress } from "./transport.ts";
 import { once, type AccessAttempt, type TraceSession } from "./recovery.ts";
 
@@ -84,8 +84,9 @@ async function apifyReserve(candidate: Candidate, deadline: number, session: Tra
       const run = await once(session, "apify-start:" + urlKey(candidate.url), save, () => apify(
         `acts/${actor}/runs?build=${build}&timeout=45&memory=256&maxTotalChargeUsd=0.01&waitForFinish=0`, deadline,
         isTelegram ? { channels: [candidate.url], maxMessagesPerChannel: channel ? 20 : 1, maxItems: channel ? 20 : 1, includeChannelInfo: false,
-          ...(channel ? { ...(from ? { newerThan: from + "T00:00:00+03:00" } : {}), ...(through ? { olderThan: through + "T23:59:59.999+03:00" } : {}),
-            ...(context ? { keywords: topicStems(context.topic).slice(0, 6) } : {}) } : {}) } : {
+          // Filter the bounded date window locally using complete post text across languages.
+          ...(channel && from ? { newerThan: from + "T00:00:00+03:00" } : {}),
+          ...(channel && through ? { olderThan: through + "T23:59:59.999+03:00" } : {}) } : {
           startUrls: [{ url: candidate.url }], linkSelector: "", maxRequestsPerCrawl: 1, maxRequestRetries: 0, maxConcurrency: 1,
           proxyConfiguration: { useApifyProxy: true },
           pageFunction: 'async function pageFunction(context) { return { requestedUrl: context.request.url, url: context.request.loadedUrl || context.request.url, html: String(context.body || "").slice(0, 600000) }; }',
@@ -115,7 +116,10 @@ async function apifyReserve(candidate: Candidate, deadline: number, session: Tra
       const records: Page[] = rows.flatMap(row => {
         const target = publicArticleUrl(row.url); if (!target || telegramPostKey(target)?.split("/")[0] !== channel) return [];
         const post = telegramRecord(row, { url: target });
-        return post && (!context || matchesEvent(post.title, post.excerpt, context.topic, context.variants)) ? [post] : [];
+        if (!post?.published) return [];
+        const minskDay = new Date(Date.parse(post.published) + 3 * 3600_000).toISOString().slice(0, 10);
+        if ((from && minskDay < from) || (through && minskDay > through)) return [];
+        return !context || matchesEvent(post.title, post.excerpt, context.topic, context.variants) ? [post] : [];
       });
       records.sort((a, b) => (a.published || "").localeCompare(b.published || ""));
       const selected = records.slice(0, Math.max(0, 20 - Object.keys(session.pages).length));
@@ -193,7 +197,7 @@ async function archived(candidate: Candidate, deadline: number, through: string 
 }
 
 export async function reserveRead(candidate: Candidate, original: Page, deadline: number, session: TraceSession, save: () => Promise<void>, through: string | null, from: string | null = null, context?: { topic: string; variants: string[] }): Promise<Page> {
-  if (original.paywalled || original.issue === "unsupported" || original.listing || original.access === "readable" || deadline - Date.now() < 3000) return original;
+  if (original.paywalled || original.issue === "unsupported" || (original.listing && !(from && context?.topic && telegramChannelKey(candidate.url))) || original.access === "readable" || deadline - Date.now() < 3000) return original;
   if (original.access === "lead" && (original.text?.length || 0) >= 20 && !original.issue) return original;
   if (!publicArticleUrl(candidate.url)) return original;
   const config = accessConfigured(); const attempts = session.diagnostics.access;
@@ -202,7 +206,7 @@ export async function reserveRead(candidate: Candidate, original: Page, deadline
   if ((telegram ? config.telegram : config.web) && !actorDenied && ![404, 410].includes(original.transport?.status || 0)) {
     const page = await apifyReserve(candidate, deadline, session, save, through, from, context); if (page) return page;
     if (attempts.some(a => a.url === candidate.url && a.status === "pending")) return original;
-  } else if (config.brightRead && ![404, 410].includes(original.transport?.status || 0) && attempts.filter(a => a.route === "bright").length < 2 &&
+  } else if (!telegramChannelKey(candidate.url) && config.brightRead && ![404, 410].includes(original.transport?.status || 0) && attempts.filter(a => a.route === "bright").length < 2 &&
       !attempts.some(a => a.route === "bright" && urlKey(a.url) === urlKey(candidate.url))) {
     const attempt: AccessAttempt = { url: candidate.url, route: "bright", status: "starting" }; attempts.push(attempt); await save();
     try {
@@ -217,6 +221,7 @@ export async function reserveRead(candidate: Candidate, original: Page, deadline
     } catch (error) { attempt.status = error instanceof Error && /^bright_(?:http_|read_|protocol)/.test(error.message) ? "failed" : "uncertain";
       attempt.reason = "read_unavailable"; await save(); }
   }
+  if (telegramChannelKey(candidate.url)) return original;
   if (attempts.filter(a => a.route === "archive").length < 3 && !attempts.some(a => a.route === "archive" && urlKey(a.url) === urlKey(candidate.url)) && deadline - Date.now() > 4000) {
     const attempt: AccessAttempt = { url: candidate.url, route: "archive", status: "starting" }; attempts.push(attempt); await save();
     try {

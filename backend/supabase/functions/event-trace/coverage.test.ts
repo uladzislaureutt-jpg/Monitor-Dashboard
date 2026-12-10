@@ -1,5 +1,6 @@
 import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
 import { trace } from "./trace.ts";
+import { makeNewsSearch } from "./newscatcher.ts";
 import { candidateUrl, metadataPage, readPage, urlKey } from "./core.ts";
 function equal(a: unknown, b: unknown) { if (JSON.stringify(a) !== JSON.stringify(b)) throw Error(`Expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
 function ok(a: unknown) { if (!a) throw Error("Assertion failed"); }
@@ -147,4 +148,56 @@ Deno.test("exact Telegram embeds belong to the article, including embedded posts
     '<script async data-telegram-post="bridge_news/75" src="https://telegram.org/js/telegram-widget.js"></script>' +
     '<aside><iframe src="https://t.me/another_news/99?embed=1"></iframe></aside></article>', url, { url });
   equal(page.links.map(link => [link.url, link.kind]), [["https://t.me/bridge_news/75", "source_link"]]);
+});
+
+Deno.test("when multilingual planning is unavailable a short query translation is journalled once", async () => {
+  const request = { ...input, task: "Елена Морозова и Иван Петров обсудили саммит" };
+  let translations = 0;
+  const sent: string[] = [];
+  const a = { ...adapters, translateQuery: async () => { translations++; return "Elena Morozova Ivan Petrov summit"; },
+    tavily: async (q: string) => { sent.push(q); return []; } };
+  const first = await trace(request, async () => {}, a);
+  await trace(request, async () => {}, a, undefined, structuredClone(first._session));
+  equal(translations, 1); equal(sent.filter(q => q === "Elena Morozova Ivan Petrov summit").length, 1);
+  ok(first.diagnostics?.languages.includes("en"));
+});
+
+Deno.test("index search retains the two named participants of a headline without a model plan", () => {
+  const headline = "Опубликована стенограмма разговора Макрона и Бернема";
+  const query = makeNewsSearch(headline, headline, null, input.window);
+  equal(query?.groups.slice(0, 2), [["макрона"], ["бернема"]]);
+});
+
+Deno.test("after a full pass, a publisher attribution on a discovered card is read before fresh coverage", async () => {
+  const source = "https://publisher.example.org/story";
+  const urls = Array.from({ length: 12 }, (_, i) => "https://desk" + i + ".example.org/story");
+  const links = urls.map(url => ({ url, title: task, excerpt: task }));
+  const opened: string[] = [];
+  const a = { ...adapters, tavily: async () => links,
+    openArticle: async (c: { url: string }) => {
+      opened.push(c.url);
+      const citation = c.url === urls[0] ? '<p>Информацию приводит французский портал <a href="' + source + '">Journal du soir</a>.</p>' : "";
+      return readPage('<article><h1>' + task + '</h1><p>' + task + '</p>' + citation + '</article>', c.url, c);
+    } };
+  const first = await trace(input, async () => {}, a);
+  equal(first.entries.length, 7); ok(!opened.includes(source));
+  opened.length = 0;
+  const next = await trace(input, async () => {}, a, undefined, structuredClone(first._session));
+  equal(opened[0], source); ok(next.entries.some(p => p.url === source));
+});
+
+Deno.test("a readable channel listing with no event-period post is eligible for dated recovery", async () => {
+  const channel = "https://t.me/harbor_news", post = channel + "/42";
+  const root = "https://press.example.org/story";
+  const body = readPage(`<article><h1>${task}</h1><p>According to <a href="${channel}">Harbor News</a>, ${task}.</p></article>`, root, { url: root });
+  const listing = { ...metadataPage({ url: channel }), listing: true as const, links: [] };
+  let recovered = false;
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async c => c.url === root ? body : c.url === channel ? listing : readPage(`<article><h1>${task}</h1><p>${task}</p></article>`, post, c),
+    reserveRead: async (candidate, old, _deadline, _session, _save, through, from) => {
+      if (candidate.url !== channel) return old;
+      equal([from, through], [input.window.from, input.window.through]); recovered = true;
+      return { ...listing, links: [{ url: post, label: task, evidence: task, publishedHint: "2026-12-02T12:00:00Z", kind: "related" as const }] };
+    } });
+  ok(recovered); ok(result.entries.some(entry => entry.url === post)); ok(!result.entries.some(entry => entry.url === channel));
 });

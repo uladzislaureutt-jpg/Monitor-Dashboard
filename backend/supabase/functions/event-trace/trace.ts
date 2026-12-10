@@ -1,6 +1,6 @@
 import { hasSharedPassage, provenanceGraph, sourceIdentity, type SourceMention, type UnresolvedSource } from "./attribution.ts";
 import { MAX_PAGES, candidateUrl, isPublicationUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, telegramChannelKey, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
-import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily } from "./providers.ts";
+import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily, translateQuery } from "./providers.ts";
 import { attributedSummary, conflictsWithPlace, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
 import { makeNewsSearch, newscatcherConfigured, newscatcherPage, newsPageLimit, type NewsAccounting, type NewsCandidate, type NewsSearch } from "./newscatcher.ts";
 import { reserveRead } from "./access.ts";
@@ -12,9 +12,9 @@ export type TraceStage = "search" | "sources" | "reserve" | "summary";
 
 const attributed = { ru: "первоисточник официальное сообщение кто сообщил", be: "першакрыніца афіцыйнае паведамленне хто паведаміў" };
 
-const providers = { tavily, openArticle, brightSearch, cloudflareConfigured, eventModel, newscatcherConfigured, newscatcherPage };
-type Adapters = Omit<typeof providers, "newscatcherConfigured" | "newscatcherPage"> &
-  Partial<Pick<typeof providers, "newscatcherConfigured" | "newscatcherPage">> & { reserveRead?: typeof reserveRead };
+const providers = { tavily, openArticle, brightSearch, cloudflareConfigured, eventModel, translateQuery, newscatcherConfigured, newscatcherPage };
+type Adapters = Omit<typeof providers, "newscatcherConfigured" | "newscatcherPage" | "translateQuery"> &
+  Partial<Pick<typeof providers, "newscatcherConfigured" | "newscatcherPage" | "translateQuery">> & { reserveRead?: typeof reserveRead };
 
 export { matchesEvent } from "./safety.ts";
 
@@ -454,7 +454,7 @@ export async function trace(input: TraceInput,
     return admitted;
   }
   async function expandSources(resolveNames: boolean) {
-    while (deadline - Date.now() > 4000 && seen.size < (coverageDone ? MAX_PAGES : 7) && parseBudget.allow()) {
+    while (deadline - Date.now() > 4000 && seen.size < MAX_PAGES && parseBudget.allow()) {
       if (collectNamed()) continue;
       const available = [...pages.values()].flatMap(page => page.links)
         .filter(link => link.kind !== "reference" && (isPublicationUrl(link.url) || telegramChannelKey(link.url)) && (!seen.has(keyOf(link.url)) ||
@@ -466,14 +466,20 @@ export async function trace(input: TraceInput,
       // An outbound document in an exact post is stronger than a search for another mention.
       const postSources = [...pages.values()].filter(page => telegramPostKey(page.url))
         .flatMap(page => page.links.filter(link => link.kind === "source_link"));
-      const explicit = available.filter(link => link.kind === "citation" || postSources.includes(link));
-      if (explicit.length) {
+      const priority = (link: typeof available[number]) => postSources.includes(link) ? 3 :
+        telegramPostKey(link.url) && (link.kind === "source_link" || link.kind === "citation") ? 2 :
+        link.kind === "citation" ? 1 : 0;
+      const explicit = available.filter(link => priority(link) > 0).sort((a, b) => priority(b) - priority(a));
+      // On continuation, restored cards already count toward seen.size. Let their direct
+      // sources use a few new reads before another batch of coverage hits fills the pass.
+      const earlySlots = coverageDone ? 3 : Math.min(3, freshReadLimit - 3 - freshReads);
+      if (explicit.length && earlySlots > 0) {
         const before = seen.size + pages.size;
-        await open(explicit.map(candidate), 3); await saveSources();
+        await open(explicit.map(candidate), earlySlots); await saveSources();
         if (seen.size + pages.size > before) continue;
       }
       const task = [...named.values()].find(source => !source.target && !source.attempted);
-      if (!resolveNames) break;
+      if (!resolveNames || (!coverageDone && seen.size >= 7)) break;
       if (task && search.tavily < (coverageDone ? tavilyLimit : tavilyLimit - 3)) {
         task.attempted = true;
         sourceRevision++;
@@ -510,7 +516,13 @@ export async function trace(input: TraceInput,
   async function recoverSources() {
     const reader = actual.reserveRead || (actual === providers ? reserveRead : undefined);
     if (!reader) return;
-    const candidates = [...new Map([...pages.values(), ...inspected.values()].filter(page => page.access !== "readable" && !page.listing &&
+    // A readable channel home usually covers recent posts only. Recover the requested period
+    // when this channel has supplied no matching dated post to the discovery queue.
+    const needsHistory = (page: Page) => {
+      const channel = telegramChannelKey(page.url);
+      return channel && input.window.from && ![...discoveredPosts.values()].some(post => telegramPostKey(post.url)?.startsWith(channel + "/"));
+    };
+    const candidates = [...new Map([...pages.values(), ...inspected.values()].filter(page => page.access !== "readable" && (!page.listing || needsHistory(page)) &&
       (pages.has(keyOf(page.url)) || telegramPostKey(page.url) || telegramChannelKey(page.url) ||
         session.candidates.some(row => keyOf(row.url) === keyOf(page.url)))).map(page => [keyOf(page.url), page])).values()]
       .sort((a, b) => Number(Boolean(telegramPostKey(b.url) || telegramChannelKey(b.url))) - Number(Boolean(telegramPostKey(a.url) || telegramChannelKey(a.url)))).slice(0, 5);
@@ -582,12 +594,37 @@ export async function trace(input: TraceInput,
     ? planned.country : countryHint(base);
   variants = (Array.isArray(planned?.queries) ? planned.queries : []).map((query) => plain(query, 300)).filter(Boolean).slice(0, 3);
   const international = coverageQueries(base, variants, planned?.coverage);
+  const sourceLanguage = (!cleanTask && seed?.language?.split(/[-_]/)[0]) ||
+    (/\p{Script=Cyrillic}/u.test(base) ? (/[їєґ]/iu.test(base) ? "uk" : /ў/iu.test(base) ? "be" :
+      /і/iu.test(base) ? input.locale === "be" ? "be" : "uk" : "ru") : null);
+  if (actual.translateQuery && sourceLanguage && !international.some(row => row.language !== sourceLanguage)) {
+    const target = sourceLanguage === "en" ? input.locale : "en";
+    const key = "model:translation:" + sourceLanguage + ":" + target;
+    if (session.operations[key] || Object.keys(session.operations).filter(k => k.startsWith("model:")).length < 3) {
+      const translated = await once(session, key, saveJournal, () => actual.translateQuery!(base, sourceLanguage, target, deadline)).catch(() => null);
+      if (translated && translated.toLowerCase() !== base.toLowerCase()) international.push({ query: translated, language: target });
+    }
+  }
   variants = [...new Set([...variants, ...international.map(row => row.query)])];
   sourceRevision++;
   const alternative = statedDate || topicStems(compact).length >= 2 ? compact : "";
   const queries = [...new Set([alternative, ...variants, base && `${compact.slice(0, 235)} ${attributed[input.locale]}`].filter(Boolean))]
     .filter(query => query !== base || statedDate).slice(0, 3);
   const searchFocus = newsEnabled ? makeNewsSearch(base, compact, planned?.news, input.window) : null;
+  // A publisher explicitly describing a Telegram post justifies looking for the actual
+  // post before generic named-source searches consume the shared search budget.
+  if (seed && /(?:сво[её]м|личном)\s+(?:telegram|телеграм)|(?:в|из)\s+(?:telegram|телеграм)[- ]канал|(?:on|his|her)\s+Telegram/iu.test(seed.text || seed.excerpt)
+      && !seed.links.some(link => telegramPostKey(link.url) || telegramChannelKey(link.url))) {
+    const quotation = /(?:«([^«»]{30,300})»|“([^“”]{30,300})”|"([^"]{30,300})")/u.exec(seed.text || seed.excerpt)?.slice(1).find(Boolean);
+    const speaker = seed.sourceMentions?.find(mention => mention.searchable !== false)?.name;
+    const query = plain([speaker, quotation ? quotation.split(/\s+/u).slice(0, 12).join(" ") : compact].filter(Boolean).join(" "), 240);
+    if (query) {
+      const hits = await searchTavily(query, ["t.me"], true);
+      const posts = hits.filter(hit => telegramPostKey(hit.url) || telegramChannelKey(hit.url));
+      await open(posts.map(hit => ({ ...hit, referenced: true, searchedSource: true })), 2);
+      await expandSources(false);
+    }
+  }
   await expandSources(true);
   await recoverSources();
   const newsSearch = searchNews(searchFocus);
@@ -612,13 +649,9 @@ export async function trace(input: TraceInput,
   await checkpoint("sources", snapshot());
   await recoverSources();
   if ((!tracedKnownLinks() || coverage() < 3) && base && deadline - Date.now() > 13_000 && seen.size < MAX_PAGES && parseBudget.allow()) {
-    const socialSource = [...pages.values()].find(page => !telegramPostKey(page.url) &&
-      /(?:сво[её]м|личном)\s+(?:telegram|телеграм)|(?:в|из)\s+(?:telegram|телеграм)[- ]канал|(?:on|his|her)\s+Telegram/iu.test(page.text || page.excerpt));
-    const quote = socialSource && /[«“"]([^»”"\n]{30,240})[»”"]/u.exec(socialSource.text || socialSource.excerpt)?.[1];
-    const seekPost = Boolean(socialSource && ![...pages.values()].some(page => telegramPostKey(page.url)));
     const unresolved = snapshot().provenance?.unresolved.find(source => source.reason !== "unnamed" && (source.name || source.url));
-    const focused = seekPost ? plain([compactQuery(base), quote && '"' + quote.split(/\s+/u).slice(0, 10).join(" ") + '"'].filter(Boolean).join(" "), 280) : plain([unresolved?.name, unresolved?.url, compactQuery(base), "original source"].filter(Boolean).join(" "), 280);
-    await open(rankSearch(await searchTavily(focused, seekPost ? ["t.me"] : undefined), topic, variants, country), 2);
+    const focused = plain([unresolved?.name, unresolved?.url, compactQuery(base), "original source"].filter(Boolean).join(" "), 280);
+    await open(rankSearch(await searchTavily(focused), topic, variants, country), 2);
     await expandSources(true);
     if (!tracedKnownLinks() && deadline - Date.now() > 14_000 && seen.size < MAX_PAGES) {
       await checkpoint("reserve", snapshot());

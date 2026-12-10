@@ -38,7 +38,9 @@ export function makeNewsSearch(task: string, compact: string, plan: unknown, win
     const remaining = quotes.reduce((value, phrase) => value.replaceAll(phrase, ""), compact);
     const original = remaining.match(/\p{L}{4,}/gu) || [];
     const stops = /^(?:президент|интервью|сообщил|сообщение|сообщения|публикации|первоисточник|случилось|случившихся|произош[её]л|сказал|заявил|событие|события|инцидент|першакрыніца|здарэнне|паведаміў|president|interview|search|original|first|earliest|article|report|statement|incident|event)$/iu;
-    const words = [...new Set(original.map(word => word.toLowerCase()).filter(word => !stops.test(word)))];
+    // Distinctive names inside the headline survive generic verbs and search instructions.
+    const named = original.slice(1).filter(word => /^\p{Lu}/u.test(word));
+    const words = [...new Set([...named, ...original].map(word => word.toLowerCase()).filter(word => !stops.test(word)))];
     groups = [...(quotes.length ? [quotes] : []), ...words.slice(0, quotes.length ? 2 : 3).map(word => [word])];
   }
   if (groups.length < 2) return null;
