@@ -1,6 +1,6 @@
 import { directAttribution, extractSourceMentions, provenanceGraph, sourceIdentity } from "./attribution.ts";
 import { metadataPage, readPage, readTelegramPost, publicSourceUrl, urlKey } from "./core.ts";
-import { trace } from "./trace.ts";
+import { resumeSession, trace } from "./trace.ts";
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
@@ -159,10 +159,33 @@ Deno.test("the page budget leaves a visible unresolved predecessor rather than a
   const urls = [root, ...Array.from({ length: 24 }, (_, i) => `https://source${i}.example.org/notice`)];
   const pages = new Map(urls.map((url, index) => [url, page(url, `Bulletin ${index}`,
     index < urls.length - 1 ? `<p>According to <a href="${urls[index + 1]}">Bulletin ${index + 1}</a>, the warehouse was evacuated.</p>` : "<p>Original notice.</p>")]));
-  const result = await trace(input, async () => {}, adapters(pages));
-  equal(result.checked, 20);
+  const provider = adapters(pages);
+  let result = await trace(input, async () => {}, provider);
+  const retained = result.entries.map(entry => entry.url);
+  equal(result.checked, 7);
+  for (const expected of [14, 20]) {
+    ok(result.continuation?.available);
+    result = await trace(input, async () => {}, provider, undefined, structuredClone(result._session));
+    equal(result.checked, expected);
+    ok(retained.every(url => result.entries.some(entry => entry.url === url)));
+  }
   ok(result.provenance?.unresolved.some(source => source.reason === "budget"));
   equal(result.provenance?.terminalIds, []);
+});
+
+Deno.test("a pre-upgrade checkpoint restores reported pages across redirects and excludes other cached hits", async () => {
+  const source = "https://report.example.org/notice", alias = "https://report.example.org/amp/notice";
+  const noise = "https://report.example.org/biography";
+  const provider = adapters(new Map([[root, page(root, "Gazette", "<p>Warehouse fire in Harbor District.</p>")]]));
+  const previous = await trace(input, async () => {}, provider);
+  const witness = page(source, "Dispatch", "<p>Warehouse fire in Harbor District.</p>");
+  const session = previous._session!;
+  delete session.accepted;
+  session.pages[urlKey(alias)] = witness;
+  session.pages[urlKey(noise)] = page(noise, "Profile", "<p>Unrelated profile.</p>");
+  previous.entries.push({ ...witness, id: "S02", outsideWindow: false, citations: [] });
+  const next = await trace(input, async () => {}, provider, undefined, resumeSession(previous));
+  equal(next.entries.map(entry => entry.url).sort(), [root, source].sort());
 });
 
 Deno.test("a body mention alone cannot turn a secondary report into the named publisher", async () => {

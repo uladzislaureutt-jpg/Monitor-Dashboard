@@ -43,7 +43,7 @@ Deno.test("Atom records preserve their XHTML source link", () => {
   ok(page?.links.some(link => link.url === "https://agency.example.org/original"));
 });
 
-Deno.test("a blocked article can use its exact publisher feed item through the normal reader", async () => {
+for (const noReply of [false, true]) Deno.test("the exact publisher feed survives " + (noReply ? "a dropped article connection" : "an HTTP denial"), async () => {
   const target = "https://medium.com/@another-author/warehouse-transcript-123456abcdef";
   const xml = rss(item(target));
   const saved = { resolveDns: Deno.resolveDns, connect: Deno.connect, startTls: Deno.startTls };
@@ -57,7 +57,7 @@ Deno.test("a blocked article can use its exact publisher feed item through the n
       const wire = new TextEncoder().encode(`HTTP/1.1 ${first ? "403 Forbidden" : "200 OK"}\r\nContent-Type: ${first ? "text/html" : "application/rss+xml"}\r\nContent-Length: ${new TextEncoder().encode(body).length}\r\n\r\n${body}`);
       let offset = 0;
       return {
-        read: async (buffer: Uint8Array) => { if (offset >= wire.length) return null; const size = Math.min(buffer.length, wire.length - offset); buffer.set(wire.subarray(offset, offset + size)); offset += size; return size; },
+        read: async (buffer: Uint8Array) => { if (first && noReply) throw Error("connection reset"); if (offset >= wire.length) return null; const size = Math.min(buffer.length, wire.length - offset); buffer.set(wire.subarray(offset, offset + size)); offset += size; return size; },
         write: async (buffer: Uint8Array) => { requests.push(new TextDecoder().decode(buffer)); return buffer.length; },
         close() {}, handshake: async () => ({}),
       } as unknown as Deno.TcpConn;

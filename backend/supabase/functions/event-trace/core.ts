@@ -280,7 +280,7 @@ export function readTelegramPost(markup: string, sourceUrl: string, candidate: C
       : !isPublicationUrl(url) ? "reference" : directAttribution(text, label) ? "citation" : "source_link" }];
   });
   const publisher = plain(post.find(".tgme_widget_message_owner_name").first().text(), 90) || "@" + id.split("/")[0];
-  return { url: "https://t.me/" + id, title: plain(candidate.title || excerpt, 150), publisher, excerpt, text, authors: [publisher], sourceMentions: extractSourceMentions(text), published,
+  return { url: "https://t.me/" + id, title: plain(excerpt, 150), publisher, excerpt, text, authors: [publisher], sourceMentions: extractSourceMentions(text), published,
     updated: null, access: "readable", links, extraction: "telegram", publicationKind: "social",
     ...(published ? { publicationEvidence: "Telegram · datetime" } : {}), ...classifications(sourceUrl) };
 }
@@ -306,7 +306,7 @@ export function readTelegramFeed(markup: string, sourceUrl: string, candidate: C
 
 export function readPage(markup: string, fetchedUrl: string, candidate: Candidate, readability = true): Page {
   if (redirectedToHome(candidate.url, fetchedUrl)) return metadataPage(candidate, "redirect_home");
-  const cleanMarkup = markup.replace(/<script\b(?![^>]*application\/ld\+json)[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<!--[\s\S]*?-->/gi, "").slice(0, 310_000);
+  const cleanMarkup = markup.replace(/<script\b(?![^>]*(?:application\/ld\+json|data-telegram-post\s*=))[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<!--[\s\S]*?-->/gi, "").slice(0, 310_000);
   const $ = load(cleanMarkup);
   const meta = (name: string) => $(`meta[property="${name}"],meta[name="${name}"],meta[itemprop="${name}"]`).first().attr("content");
   let schema: Record<string, unknown> | null = null;
@@ -331,6 +331,18 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
   const main = $("main,#main,[role=main]").first();
   const heading = $("h1").first();
   const body = article.length ? article : main.length ? main : heading.closest(".post,.entry,.news-detail,.news-item-detail,.detail,.material");
+  const embeds: Link[] = [];
+  body.find("script[data-telegram-post], iframe[src]").slice(0, 12).each((_, node) => {
+    const item = $(node);
+    if (item.closest("aside,nav,footer,header").length) return;
+    const post = item.attr("data-telegram-post");
+    const target = publicArticleUrl(post ? "https://t.me/" + post : item.attr("src"), fetchedUrl);
+    const id = target && telegramPostKey(target);
+    if (id && !embeds.some(link => link.url === "https://t.me/" + id)) {
+      const url = "https://t.me/" + id;
+      embeds.push({ url, label: url, evidence: "Встроенная публикация Telegram · " + url, kind: "source_link" });
+    }
+  });
   $("script,style,nav,footer,aside,form,iframe,[hidden],[role=navigation],.related,.related-news,.related-articles,.recommendations,[class*=recommendations]").remove();
   const headerDateScope = (article.length ? article : heading.parent());
   const dateLabels = headerDateScope.find("time,span,p,small,.date,.news-date,.text-muted").slice(0, 90)
@@ -354,14 +366,14 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
   const loose = !paragraphs.length ? body.clone() : null;
   loose?.find("h1,header,time").remove();
   const originalText = plain(paragraphs.join(" ") || loose?.text() || "", 24000);
-  const lead = plain(meta("og:description") || meta("description") || candidate.excerpt);
+  const lead = plain(meta("og:description") || meta("description"));
   const paywall = schema?.isAccessibleForFree === false || schema?.isAccessibleForFree === "false" || gated.test(originalText);
   const fallback = readability && !paywall && originalText.length < 1300 ? articleContent(cleanMarkup) : null;
   const extracted = (fallback?.text.length ?? 0) >= Math.max(260, originalText.length + 120);
   const bodyText = extracted ? fallback!.text : originalText;
   const access = paywall ? lead || bodyText ? "lead" : "metadata"
     : bodyText.length >= 260 ? "readable" : lead || bodyText ? "lead" : "metadata";
-  const links: Link[] = [];
+  const links: Link[] = [...embeds];
   const seen = new Set<string>();
   const linkDom = extracted && fallback?.html ? load(fallback.html) : $;
   const scope = extracted ? linkDom.root() : main.length ? main : body.length ? body : $("body");
@@ -431,3 +443,4 @@ export function timeline(pages: Page[], resolved: Map<string, string>, window: W
   });
   return { entries, earliestId: entries.find((entry) => entry.published && entry.access !== "metadata" && !entry.outsideWindow)?.id ?? null, citedSourceIds: [...cited] };
 }
+

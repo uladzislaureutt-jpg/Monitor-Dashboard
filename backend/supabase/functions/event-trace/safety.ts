@@ -42,7 +42,7 @@ const letters: Record<string, string> = {
 };
 function nameKey(word: string) {
   const latin = words(word).join("").replace(/[а-яёіўґ]/gu, letter => letters[letter] ?? letter)
-    .normalize("NFKD").replace(/\p{M}/gu, "").replace(/th/g, "t").replace(/c/g, "k");
+    .normalize("NFKD").replace(/\p{M}/gu, "").replace(/^eu(?=[^aeiouy])/, "ev").replace(/th/g, "t").replace(/c/g, "k");
   const consonants = latin.replace(/[aeiouy]/g, "");
   return consonants.length >= 2 ? consonants.slice(0, 3) : latin;
 }
@@ -51,6 +51,14 @@ function namedGroups(task: string) {
   return [...task.matchAll(/\p{Lu}[\p{Ll}\p{M}]{2,}(?:\s+\p{Lu}[\p{Ll}\p{M}]{2,})*/gu)]
     .map(match => words(match[0]).filter(word => !genericNames.has(word)))
     .filter(group => group.length).map(group => group.map(nameKey));
+}
+
+// A translated discovery query may share names but no lexical stems with its seed.
+export function translatedAnchors(query: string, task: string) {
+  if (/\p{Script=Cyrillic}/u.test(query) === /\p{Script=Cyrillic}/u.test(task)) return false;
+  const found = new Set(words(query).map(nameKey));
+  const anchors = new Set(namedGroups(task).map(group => group.find(key => found.has(key))).filter(Boolean));
+  return anchors.size >= 2 && !conflictsWithPlace(query, task);
 }
 
 export function matchesEvent(title: string, excerpt: string, task: string, variants: string[] = [], options: { ignorePlace?: boolean; predecessor?: boolean } = {}) {
@@ -135,3 +143,4 @@ export function attributedSummary(claims: ReportedClaim[], entries: EvidenceEntr
     ? `${source.publisher} паведамляе: «${claim.excerpt}». Незалежнае пацвярджэнне гэтага сцвярджэння ў гэтым запуску не ўстаноўлена.`
     : `${source.publisher} сообщает: «${claim.excerpt}». Независимое подтверждение этого утверждения в данном запуске не установлено.`;
 }
+

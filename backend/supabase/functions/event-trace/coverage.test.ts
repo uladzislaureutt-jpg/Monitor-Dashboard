@@ -1,5 +1,6 @@
 import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
 import { trace } from "./trace.ts";
+import { makeNewsSearch } from "./newscatcher.ts";
 import { candidateUrl, metadataPage, readPage, urlKey } from "./core.ts";
 function equal(a: unknown, b: unknown) { if (JSON.stringify(a) !== JSON.stringify(b)) throw Error(`Expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
 function ok(a: unknown) { if (!a) throw Error("Assertion failed"); }
@@ -113,4 +114,107 @@ Deno.test("a quoted predecessor may name its second participant after the short 
   const original = readPage(`<article><h1>Elena Morozova telephone conversation</h1><p>Elena Morozova opened the summit discussion. ${"A detailed preamble describes international affairs and the meeting agenda. ".repeat(9)} Ivan Petrov then answered with the full transcript of the summit conversation.</p></article>`, source, {url:source});
   const result = await trace({...input,task:root},async()=>{}, {...adapters, openArticle:async c=>c.url===root?parent:original, eventModel:async()=>({queries:[title]})});
   ok(result.entries.some(entry=>entry.url===source));
+});
+
+
+Deno.test("cross-script coverage requires independent name anchors and keeps foreign queries", () => {
+  const base = "Жеребьёвка отбора Евро-2028 в Белфасте";
+  equal(coverageQueries(base, [], [
+    { query: "Euro 2028 qualifying draw Belfast", language: "en" },
+    { query: "Euro 2028 Auslosung Belfast", language: "de" },
+    { query: "Belfast music festival", language: "en" },
+  ]).map(row => row.language), ["en", "de"]);
+});
+
+Deno.test("a descriptive blocked URL yields a search clue, never publisher text", async () => {
+  const blocked = "https://press.example.org/2025/03/river-bridge-evacuation-notice/";
+  const queries: string[] = [];
+  const result = await trace({ ...input, task: blocked }, async () => {}, { ...adapters,
+    tavily: async query => { queries.push(query); return []; } });
+  ok(queries.includes("river bridge evacuation notice"));
+  equal(result.entries.map(row => [row.access, row.published]), [["metadata", null]]);
+  equal(result.earliestId, null);
+});
+
+Deno.test("an index excerpt cannot turn an empty publisher response into a readable lead", () => {
+  const page = readPage("<html><title>Document</title></html>", "https://press.example.org/story",
+    { url: "https://press.example.org/story", title: task, excerpt: task });
+  equal(page.access, "metadata"); equal(page.excerpt, "");
+});
+
+Deno.test("exact Telegram embeds belong to the article, including embedded posts without anchors", () => {
+  const url = "https://press.example.org/story";
+  const page = readPage('<article><p>Официальное сообщение о закрытии моста.</p>' +
+    '<script async data-telegram-post="bridge_news/75" src="https://telegram.org/js/telegram-widget.js"></script>' +
+    '<aside><iframe src="https://t.me/another_news/99?embed=1"></iframe></aside></article>', url, { url });
+  equal(page.links.map(link => [link.url, link.kind]), [["https://t.me/bridge_news/75", "source_link"]]);
+});
+
+Deno.test("when multilingual planning is unavailable a short query translation is journalled once", async () => {
+  const request = { ...input, task: "Елена Морозова и Иван Петров обсудили саммит" };
+  let translations = 0;
+  const sent: string[] = [];
+  const a = { ...adapters, translateQuery: async () => { translations++; return "Elena Morozova Ivan Petrov summit"; },
+    tavily: async (q: string) => { sent.push(q); return []; } };
+  const first = await trace(request, async () => {}, a);
+  await trace(request, async () => {}, a, undefined, structuredClone(first._session));
+  equal(translations, 1); equal(sent.filter(q => q === "Elena Morozova Ivan Petrov summit").length, 1);
+  ok(first.diagnostics?.languages.includes("en"));
+});
+
+Deno.test("index search retains the two named participants of a headline without a model plan", () => {
+  const headline = "Опубликована стенограмма разговора Макрона и Бернема";
+  const query = makeNewsSearch(headline, headline, null, input.window);
+  equal(query?.groups.slice(0, 2), [["макрона"], ["бернема"]]);
+  const byLanguage = { terms: [["Rivers", "Summit", "Bridge"], ["реки", "саммит", "мост"]] };
+  equal(makeNewsSearch(headline, headline, byLanguage, input.window)?.groups, query?.groups);
+});
+
+Deno.test("a Telegram attribution searches the quoted words and skips other channels' directories", async () => {
+  const root = "https://district.example.org/story", wrong = "https://t.me/s/other_news?before=245";
+  const title = "Елена Морозова объявила о закрытии моста";
+  const quoted = "Движение через мост в воскресенье будет полностью остановлено";
+  const page = readPage('<article><h1>' + title + '</h1><p>Как сообщает Елена Морозова, в своем Telegram-канале она упомянула "Мост". «"' + quoted + '", — говорится в сообщении.</p></article>', root, { url: root });
+  const opened: string[] = [], queries: string[] = [];
+  await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async c => { opened.push(c.url); return c.url === root ? page : metadataPage(c); },
+    tavily: async (q, _w, _d, domains) => {
+      if (!domains?.includes("t.me")) return [];
+      queries.push(q); return [{ url: wrong, title: "Прочие новости", excerpt: title }];
+    } });
+  ok(queries[0].includes(quoted)); ok(!opened.includes(wrong));
+});
+
+Deno.test("after a full pass, a publisher attribution on a discovered card is read before fresh coverage", async () => {
+  const source = "https://publisher.example.org/story";
+  const urls = Array.from({ length: 12 }, (_, i) => "https://desk" + i + ".example.org/story");
+  const links = urls.map(url => ({ url, title: task, excerpt: task }));
+  const opened: string[] = [];
+  const a = { ...adapters, tavily: async () => links,
+    openArticle: async (c: { url: string }) => {
+      opened.push(c.url);
+      const citation = c.url === urls[0] ? '<p>Информацию приводит французский портал <a href="' + source + '">Journal du soir</a>.</p>' : "";
+      return readPage('<article><h1>' + task + '</h1><p>' + task + '</p>' + citation + '</article>', c.url, c);
+    } };
+  const first = await trace(input, async () => {}, a);
+  equal(first.entries.length, 7); ok(!opened.includes(source));
+  opened.length = 0;
+  const next = await trace(input, async () => {}, a, undefined, structuredClone(first._session));
+  equal(opened[0], source); ok(next.entries.some(p => p.url === source));
+});
+
+Deno.test("a readable channel listing with no event-period post is eligible for dated recovery", async () => {
+  const channel = "https://t.me/harbor_news", post = channel + "/42";
+  const root = "https://press.example.org/story";
+  const body = readPage(`<article><h1>${task}</h1><p>According to <a href="${channel}">Harbor News</a>, ${task}.</p></article>`, root, { url: root });
+  const listing = { ...metadataPage({ url: channel }), listing: true as const, links: [] };
+  let recovered = false;
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async c => c.url === root ? body : c.url === channel ? listing : readPage(`<article><h1>${task}</h1><p>${task}</p></article>`, post, c),
+    reserveRead: async (candidate, old, _deadline, _session, _save, through, from) => {
+      if (candidate.url !== channel) return old;
+      equal([from, through], [input.window.from, input.window.through]); recovered = true;
+      return { ...listing, links: [{ url: post, label: task, evidence: task, publishedHint: "2026-12-02T12:00:00Z", kind: "related" as const }] };
+    } });
+  ok(recovered); ok(result.entries.some(entry => entry.url === post)); ok(!result.entries.some(entry => entry.url === channel));
 });

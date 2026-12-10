@@ -1,6 +1,12 @@
 import { load } from "npm:cheerio@1.0.0-rc.12";
 import { plain, publicArticleUrl, publicationDate, readPage, type Candidate, type Page } from "./core.ts";
 
+export function platformFeed(articleUrl: string) {
+  const article = new URL(articleUrl);
+  const author = article.hostname === "medium.com" ? article.pathname.match(/^\/@([\w.-]+)\//)?.[1] : null;
+  return author ? "https://medium.com/feed/@" + author : null;
+}
+
 export function publisherFeeds(markup: string, articleUrl: string): string[] {
   const $ = load(markup.slice(0, 310000));
   const result = $("link[rel~=alternate]").toArray().flatMap(node => {
@@ -9,9 +15,8 @@ export function publisherFeeds(markup: string, articleUrl: string): string[] {
     return url ? [url] : [];
   });
   // Platform URL grammar, independent of author, event, language or publication date.
-  const article = new URL(articleUrl);
-  const author = article.hostname === "medium.com" ? article.pathname.match(/^\/@([^/]+)\//)?.[1] : null;
-  if (author) result.push("https://medium.com/feed/@" + author);
+  const known = platformFeed(articleUrl);
+  if (known) result.push(known);
   return [...new Set(result)].slice(0, 2);
 }
 
