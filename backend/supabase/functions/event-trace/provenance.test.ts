@@ -1,6 +1,6 @@
 import { directAttribution, extractSourceMentions, provenanceGraph, sourceIdentity } from "./attribution.ts";
 import { metadataPage, readPage, readTelegramPost, publicSourceUrl, urlKey } from "./core.ts";
-import { trace } from "./trace.ts";
+import { resumeSession, trace } from "./trace.ts";
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
@@ -173,6 +173,21 @@ Deno.test("the page budget leaves a visible unresolved predecessor rather than a
   equal(result.provenance?.terminalIds, []);
 });
 
+Deno.test("a pre-upgrade checkpoint restores reported pages across redirects and excludes other cached hits", async () => {
+  const source = "https://report.example.org/notice", alias = "https://report.example.org/amp/notice";
+  const noise = "https://report.example.org/biography";
+  const provider = adapters(new Map([[root, page(root, "Gazette", "<p>Warehouse fire in Harbor District.</p>")]]));
+  const previous = await trace(input, async () => {}, provider);
+  const witness = page(source, "Dispatch", "<p>Warehouse fire in Harbor District.</p>");
+  const session = previous._session!;
+  delete session.accepted;
+  session.pages[urlKey(alias)] = witness;
+  session.pages[urlKey(noise)] = page(noise, "Profile", "<p>Unrelated profile.</p>");
+  previous.entries.push({ ...witness, id: "S02", outsideWindow: false, citations: [] });
+  const next = await trace(input, async () => {}, provider, undefined, resumeSession(previous));
+  equal(next.entries.map(entry => entry.url).sort(), [root, source].sort());
+});
+
 Deno.test("a body mention alone cannot turn a secondary report into the named publisher", async () => {
   const copy = "https://copy.example.org/notice";
   const pages = new Map([[root, page(root, "District News", "<p>According to Bridge Watch, a warehouse fire in Harbor District led to evacuation.</p>")],
@@ -243,4 +258,3 @@ Deno.test("an incoming author link can identify a named intermediary, while a bo
   ok(a&&b);const edge=result.provenance?.edges.find(e=>e.fromId===a!.id&&e.toId===b!.id&&e.basis==="named");
   ok(edge?.identityEvidence?.includes(reference));
 });
-

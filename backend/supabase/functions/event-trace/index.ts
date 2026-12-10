@@ -3,7 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { eventPublicationWindow, TASK_LIMIT } from "./core.ts";
 import { cloudflareConfigured } from "./providers.ts";
 import { newscatcherConfigured, newsPageLimit, type NewsAccounting } from "./newscatcher.ts";
-import { trace, type TraceInput } from "./trace.ts";
+import { resumeSession, trace, type TraceInput } from "./trace.ts";
 import { accessConfigured } from "./access.ts";
 import type { TraceResult } from "./core.ts";
 import { pendingSources } from "./recovery.ts";
@@ -176,7 +176,7 @@ Deno.serve(async (request: Request) => {
         const result = await trace(payload, async (stage, result) => {
           await write({ stage, result });
           checkpointResult = result;
-        }, undefined, accounting, previous?._session);
+        }, undefined, accounting, resumeSession(previous));
         const partial = !result.entries.length || result.warnings.some((warning) => warning !== "summary_unavailable");
         await write({ status: partial ? "partial" : "complete", stage: "done", result });
       } catch {

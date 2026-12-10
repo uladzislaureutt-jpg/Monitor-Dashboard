@@ -94,6 +94,18 @@ function rankNews(candidates: NewsCandidate[], groups: string[][], topic: string
   return [...first, ...remaining];
 }
 
+// Older checkpoints kept the accepted timeline separately from the cache of all inspected pages.
+export function resumeSession(previous: TraceResult | null) {
+  const session = previous?._session;
+  if (!session || !previous) return undefined;
+  const reported = new Set(previous.entries.map(entry => urlKey(entry.url)));
+  const accepted = new Set(session.accepted);
+  for (const [requested, page] of Object.entries(session.pages)) {
+    if (reported.has(urlKey(page.url))) accepted.add(requested);
+  }
+  return { ...session, accepted: [...accepted] };
+}
+
 export async function trace(input: TraceInput,
     checkpoint: (stage: TraceStage, result: TraceResult) => Promise<void>, adapters: Adapters = providers,
     accounting?: NewsAccounting, prior?: TraceSession, sliceMillis = 80_000) {
@@ -667,4 +679,3 @@ export function validateObservations(value: unknown, cards: TraceResult["entries
     return [{ sourceId: card.id, excerpt, kind }];
   }).slice(0, 6);
 }
-
