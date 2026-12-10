@@ -166,6 +166,23 @@ Deno.test("index search retains the two named participants of a headline without
   const headline = "Опубликована стенограмма разговора Макрона и Бернема";
   const query = makeNewsSearch(headline, headline, null, input.window);
   equal(query?.groups.slice(0, 2), [["макрона"], ["бернема"]]);
+  const byLanguage = { terms: [["Rivers", "Summit", "Bridge"], ["реки", "саммит", "мост"]] };
+  equal(makeNewsSearch(headline, headline, byLanguage, input.window)?.groups, query?.groups);
+});
+
+Deno.test("a Telegram attribution searches the quoted words and skips other channels' directories", async () => {
+  const root = "https://district.example.org/story", wrong = "https://t.me/s/other_news?before=245";
+  const title = "Елена Морозова объявила о закрытии моста";
+  const quoted = "Движение через мост в воскресенье будет полностью остановлено";
+  const page = readPage('<article><h1>' + title + '</h1><p>Как сообщает Елена Морозова, в своем Telegram-канале она упомянула "Мост". «"' + quoted + '", — говорится в сообщении.</p></article>', root, { url: root });
+  const opened: string[] = [], queries: string[] = [];
+  await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async c => { opened.push(c.url); return c.url === root ? page : metadataPage(c); },
+    tavily: async (q, _w, _d, domains) => {
+      if (!domains?.includes("t.me")) return [];
+      queries.push(q); return [{ url: wrong, title: "Прочие новости", excerpt: title }];
+    } });
+  ok(queries[0].includes(quoted)); ok(!opened.includes(wrong));
 });
 
 Deno.test("after a full pass, a publisher attribution on a discovered card is read before fresh coverage", async () => {

@@ -258,7 +258,8 @@ export async function trace(input: TraceInput,
     const counts = { ...search, tavily: records.filter(q => q.provider === "tavily").length, brightData: records.filter(q => q.provider === "bright" && sent(q)).length,
       ...(records.some(q => q.provider === "newscatcher") ? { newscatcher: records.filter(q => q.provider === "newscatcher" && sent(q)).length } : {}) };
     const pending = pendingSources(session);
-    return { ...evidence, checked: Object.keys(session.pages).length, search: counts,
+    const checkedUrls = new Set(Object.values(session.pages).map(page => keyOf(page.url)));
+    return { ...evidence, checked: checkedUrls.size, search: counts,
       warnings: [...warnings], summary, summarySources, evidenceVersion: 2, provenance,
       reportedClaims: sourceStatements(observations, evidence.entries),
       observations: observations.filter(item => item.kind === "disputed"), checkedAt: new Date().toISOString(),
@@ -490,7 +491,11 @@ export async function trace(input: TraceInput,
         const query = plain(`${name} ${compact}`, 280);
         if (!sourceQueries.has(query)) {
           sourceQueries.add(query);
-          await open((await searchTavily(query, undefined, true)).map(hit => ({ ...hit, referenced: true, searchedSource: true })), 3);
+          const hits = await searchTavily(query, undefined, true);
+          const surname = name.split(/\s+/u).at(-1)?.toLowerCase();
+          const priority = (hit: Candidate) => (surname && hit.title?.toLowerCase().includes(surname) ? 2 : 0) +
+            (candidateUrl(hit.url) && telegramPostKey(hit.url) ? 1 : 0);
+          await open([...hits].sort((a, b) => priority(b) - priority(a)).map(hit => ({ ...hit, referenced: true, searchedSource: true })), 3);
         }
         collectNamed();
         await saveSources();
@@ -528,8 +533,11 @@ export async function trace(input: TraceInput,
       .sort((a, b) => Number(Boolean(telegramPostKey(b.url) || telegramChannelKey(b.url))) - Number(Boolean(telegramPostKey(a.url) || telegramChannelKey(a.url)))).slice(0, 5);
     for (const old of candidates) {
       if (deadline - Date.now() < 3500 || !parseBudget.allow()) { warnings.add("deadline"); break; }
+      const cachedKey = session.pages[keyOf(old.url)] ? keyOf(old.url) :
+        Object.keys(session.pages).find(key => keyOf(session.pages[key].url) === keyOf(old.url));
+      if (!cachedKey) continue;
       const page = await reader({ url: old.url }, old, deadline, session, saveJournal, input.window.through, input.window.from, { topic, variants });
-      session.pages[keyOf(old.url)] = page;
+      session.pages[cachedKey] = page;
       sourceRevision++;
       inspected.set(keyOf(old.url), page);
       if (page.listing) discover(page);
@@ -615,12 +623,18 @@ export async function trace(input: TraceInput,
   // post before generic named-source searches consume the shared search budget.
   if (seed && /(?:сво[её]м|личном)\s+(?:telegram|телеграм)|(?:в|из)\s+(?:telegram|телеграм)[- ]канал|(?:on|his|her)\s+Telegram/iu.test(seed.text || seed.excerpt)
       && !seed.links.some(link => telegramPostKey(link.url) || telegramChannelKey(link.url))) {
-    const quotation = /(?:«([^«»]{30,300})»|“([^“”]{30,300})”|"([^"]{30,300})")/u.exec(seed.text || seed.excerpt)?.slice(1).find(Boolean);
-    const speaker = seed.sourceMentions?.find(mention => mention.searchable !== false)?.name;
+    // Pair even short quotes first. Skipping their opening delimiter can select the
+    // reporter's prose between two quotes as if it were a quotation from the speaker.
+    const quotation = [...(seed.text || seed.excerpt).matchAll(/"([^"\n]*)"|“([^“”\n]*)”|«([^«»"\n]*)»/gu)]
+      .map(match => match.slice(1).find(Boolean)?.trim()).find(value => value && value.length >= 30 && /^\p{L}/u.test(value));
+    const mention = seed.sourceMentions?.find(item => item.searchable !== false);
+    const speaker = mention?.name;
     const query = plain([speaker, quotation ? quotation.split(/\s+/u).slice(0, 12).join(" ") : compact].filter(Boolean).join(" "), 240);
     if (query) {
       const hits = await searchTavily(query, ["t.me"], true);
-      const posts = hits.filter(hit => telegramPostKey(hit.url) || telegramChannelKey(hit.url));
+      const posts = hits.filter(hit => candidateUrl(hit.url) && (telegramPostKey(hit.url) ||
+        (telegramChannelKey(hit.url) && mention && sourceIdentity(mention, { publisher: hit.title || "", url: hit.url }))))
+        .sort((a, b) => Number(Boolean(telegramPostKey(b.url))) - Number(Boolean(telegramPostKey(a.url))));
       await open(posts.map(hit => ({ ...hit, referenced: true, searchedSource: true })), 2);
       await expandSources(false);
     }
