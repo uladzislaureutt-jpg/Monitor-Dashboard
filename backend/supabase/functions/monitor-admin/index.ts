@@ -87,7 +87,7 @@ Deno.serve(async (req: Request) => {
   }
 
   if (action === "list") {
-    const [requestsResult, profilesResult, monitorResult, userMonitorResult, auditResult, authUsersResult, presenceResult] = await Promise.all([
+    const [requestsResult, profilesResult, monitorResult, userMonitorResult, auditResult, authUsersResult, presenceResult, resourceResult] = await Promise.all([
       admin.from("monitor_access_requests")
         .select("id,display_name,email,locale,status,requested_at,reviewed_at,reviewed_by,registered_at")
         .order("requested_at", { ascending: false }),
@@ -99,6 +99,7 @@ Deno.serve(async (req: Request) => {
       admin.from("monitor_admin_audit").select("*").order("created_at", { ascending: false }).limit(50),
       admin.auth.admin.listUsers({ page: 1, perPage: 100 }),
       admin.from("monitor_user_presence").select("user_id,last_opened_at,last_active_at"),
+      admin.rpc("monitor_resource_summary"),
     ]);
     if (requestsResult.error) return json({ error: requestsResult.error.message }, 400);
     if (profilesResult.error) return json({ error: profilesResult.error.message }, 400);
@@ -119,6 +120,7 @@ Deno.serve(async (req: Request) => {
     }));
     return json({
       presence_available: !presenceResult.error,
+      resource_health: resourceResult.error ? null : resourceResult.data,
       requests: requestsResult.data ?? [],
       users,
       monitors: monitorResult.data ?? [],

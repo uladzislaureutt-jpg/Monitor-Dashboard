@@ -283,7 +283,21 @@ export type AdminUserMonitorAccess = {
   enabled: boolean;
 };
 
+export type ResourceHealthSample = {
+  sampled_at: string;
+  api_per_hour: number | null;
+  transactions_per_hour: number | null;
+  baseline_api?: number | null;
+  alert: string | null;
+};
+export type ResourceHealth = {
+  latest: ResourceHealthSample | null;
+  alerts_24h: ResourceHealthSample[];
+  valid_hours_24h: number;
+};
+
 export type AdminSnapshot = {
+  resourceHealth?: ResourceHealth | null;
   presenceAvailable?: boolean;
   requests: AdminAccessRequest[];
   users: AdminUser[];
