@@ -27,7 +27,6 @@ function fixture(hasMonitorAccess = true, monitorEnabled = true, catalog: Record
     l_news_assistant2_settings: [{ id:true, enabled: true, lookback_hours: 26, local_time: "03:07" }],
     l_news_newsdata_settings:[{id:true,enabled:true,lookback_hours:26,local_time:'12:17'}],
     l_news_provider_state: [],
-    l_news_usage: usage,
   };
   const db = {
     auth: {
@@ -55,6 +54,20 @@ function fixture(hasMonitorAccess = true, monitorEnabled = true, catalog: Record
       };
     },
     async rpc(name: string, params?: Record<string, unknown>) {
+      if(name==='l_news_status_usage'){
+        const now=Date.parse(String(params?.p_now)),day=86400000;
+        if(!Number.isFinite(now))throw new Error('Missing status time');
+        const rows=usage.filter(row=>Date.parse(String(row.created_at))>=now-32*day);
+        const month=rows.filter(row=>Date.parse(String(row.created_at))>=now-30*day);
+        const nc=month.filter(row=>row.provider==='newscatcher');
+        const sum=(rows:Record<string,unknown>[])=>rows.reduce((n,row)=>n+Number(row.credits??0),0);
+        const diag=month.filter(row=>String(row.endpoint).startsWith('assistant2_'));
+        return {data:{
+          newscatcher_usage:{days:30,credits:sum(nc),assistant:sum(nc.filter(row=>row.endpoint==='articles')),event:sum(nc.filter(row=>row.endpoint==='event_articles')),diagnostic:sum(nc.filter(row=>!['articles','event_articles'].includes(String(row.endpoint)))),unconfirmed:nc.filter(row=>row.credits===null).length},
+          diagnostic_usage:{days:30,cloro_credits:sum(diag.filter(row=>row.provider==='cloro')),currents_requests:diag.filter(row=>row.provider==='currents'&&row.billable!==false).length,thenews_requests:diag.filter(row=>row.provider==='thenews'&&row.billable!==false).length},
+          newsdata_usage:{unconfirmed:rows.filter(row=>row.provider==='newsdata'&&row.credits===null).length}
+        }};
+      }
       if (name === 'l_news_newsdata_usage')return {data:{newsdata:{today_units:0,period_units:0}}};
       if(name==='l_news_enqueue_newsdata_run'&&params?.p_trigger==='manual')return {data:'newsdata-run'};
       if (name === 'l_news_assistant2_usage') return {data:{}};
@@ -227,3 +240,22 @@ Deno.test('helper 1 rejects invalid schedule times without changing its previous
 });
 
 Deno.test('NewsData manual control is independent, operator reads only and quota refresh is free',async()=>{const h=fixture();equal((await h(post('start','admin',{assistant_id:3}))).status,200);equal((await h(post('settings','operator',{assistant_id:3,enabled:false}))).status,403);equal((await h(post('settings','admin',{assistant_id:3,local_time:'12:17',newsdata_per_run:60}))).status,200);equal((await h(post('quota','admin',{assistant_id:3}))).status,200);const s=await(await h(post('status','operator',{assistant_id:3}))).json();equal(s.settings.local_time,'12:17');equal(s.settings.newsdata_per_run,60);});
+
+Deno.test('status returns compact aggregate without reading the raw ledger; respects 30/32-day windows',async()=>{
+ const now=Date.now(),at=(days:number)=>new Date(now-days*86400000).toISOString();
+ const rows=[
+  {provider:'newscatcher',endpoint:'articles',credits:9,created_at:at(31)},
+  {provider:'newscatcher',endpoint:'articles',credits:5,created_at:at(29)},
+  {provider:'newsdata',endpoint:'newsdata_search',credits:null,created_at:at(31)},
+  {provider:'newsdata',endpoint:'newsdata_search',credits:null,created_at:at(33)},
+  {provider:'thenews',endpoint:'assistant2_recheck',credits:0,billable:false,created_at:at(1)},
+  {provider:'thenews',endpoint:'assistant2_recheck',credits:0,billable:true,created_at:at(1)},
+  {provider:'thenews',endpoint:'assistant2Xrecheck',credits:0,billable:true,created_at:at(1)}
+ ];
+ const response=await fixture(true,true,[],rows)(post('status','admin'));
+ equal(response.status,200);
+ const data=await response.json();
+ equal(data.newscatcher_usage.credits,5);
+ equal(data.newsdata_usage.unconfirmed,1);
+ equal(data.diagnostic_usage.thenews_requests,1);
+});
