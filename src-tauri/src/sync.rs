@@ -312,6 +312,8 @@ struct ServerArtifact {
     id: u64,
     name: String,
     run_number: i64,
+    #[serde(default)]
+    revision: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -373,6 +375,7 @@ fn server_download_zip(
     mut body: serde_json::Value, artifact_id: u64, run_number: i64,
 ) -> Result<Vec<u8>, String> {
     body["response_format"] = serde_json::json!("zip-v1");
+    let expected_revision = body["fallback_revision"].as_str().map(str::to_owned);
     let response = client.post(format!("{base_url}/functions/v1/monitor-sync"))
         .header("apikey", anon_key.trim())
         .bearer_auth(access_token.trim())
@@ -393,10 +396,18 @@ fn server_download_zip(
             || header("x-monitor-run-number").parse::<i64>().ok() != Some(run_number) {
             return Err("SERVER_SYNC_ZIP_METADATA_MISMATCH".into());
         }
+        if let Some(expected) = expected_revision.as_deref() {
+            if header("x-monitor-revision") != expected {
+                return Err("SERVER_SYNC_FALLBACK_REVISION_MISMATCH".into());
+            }
+        }
         let digest = header("x-monitor-sha256");
         let bytes = response.bytes().map_err(|e| e.to_string())?.to_vec();
         validate_download_digest(&bytes, &digest)?;
         return Ok(bytes);
+    }
+    if expected_revision.is_some() {
+        return Err("SERVER_SYNC_FALLBACK_REVISION_UNCONFIRMED".into());
     }
     let download: ServerDownload = response.json().map_err(|e| format!("SERVER_SYNC_INVALID_LEGACY_RESPONSE: {e}"))?;
     if download.artifact_id != artifact_id || download.run_number != run_number {
@@ -434,6 +445,21 @@ fn server_artifact_unchanged(
     }
     let expected = format!("{APP_VERSION}:{run_number}");
     Ok(db::get_app_setting(db_path, &verified_artifact_key(base_url, monitor_key, artifact_id))?
+        .as_deref() == Some(expected.as_str()))
+}
+
+fn fallback_receipt_value(run: i64, revision: Option<&str>) -> Option<String> {
+    revision.filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        .map(|v| format!("{APP_VERSION}:{run}:{v}"))
+}
+
+fn fallback_artifact_unchanged(
+    db_path: &Path, base_url: &str, monitor_key: &str, run: i64, id: u64,
+    revision: Option<&str>, existing_runs: &HashSet<i64>,
+) -> Result<bool, String> {
+    if id < STORAGE_FALLBACK_ID_BASE || !existing_runs.contains(&run) { return Ok(false); }
+    let Some(expected) = fallback_receipt_value(run, revision) else { return Ok(false); };
+    Ok(db::get_app_setting(db_path, &verified_artifact_key(base_url, monitor_key, id))?
         .as_deref() == Some(expected.as_str()))
 }
 
@@ -499,7 +525,12 @@ fn sync_server_github(
             continue;
         }
 
-        if server_artifact_unchanged(db_path, &base_url, monitor_key, run_number, artifact.id, &existing_runs)? {
+        let fallback_revision = if artifact.id >= STORAGE_FALLBACK_ID_BASE
+            && fallback_receipt_value(run_number, artifact.revision.as_deref()).is_some() {
+            artifact.revision.as_deref()
+        } else { None };
+        if server_artifact_unchanged(db_path, &base_url, monitor_key, run_number, artifact.id, &existing_runs)?
+            || fallback_artifact_unchanged(db_path, &base_url, monitor_key, run_number, artifact.id, fallback_revision, &existing_runs)? {
             already_present += 1;
             continue;
         }
@@ -514,6 +545,7 @@ fn sync_server_github(
                 "monitor_key": monitor_key,
                 "artifact_id": artifact.id,
                 "app_version": APP_VERSION,
+                "fallback_revision": fallback_revision,
                 "world_cache": if monitor_key=="world_trends" {world_sync_cache(db_path)?} else {serde_json::Value::Null},
             }),
             artifact.id, run_number,
@@ -563,10 +595,12 @@ fn sync_server_github(
             Ok(Some(result)) => {
                 // Commit the marker only after a fully validated successful
                 // import/hash check. A new app version rechecks it once.
-                if artifact.id < STORAGE_FALLBACK_ID_BASE {
+                let receipt = if artifact.id < STORAGE_FALLBACK_ID_BASE {
+                    Some(format!("{APP_VERSION}:{run_number}"))
+                } else { fallback_receipt_value(run_number, fallback_revision) };
+                if let Some(receipt) = receipt {
                     db::set_app_setting(db_path,
-                        &verified_artifact_key(&base_url, monitor_key, artifact.id),
-                        &format!("{APP_VERSION}:{run_number}"))?;
+                        &verified_artifact_key(&base_url, monitor_key, artifact.id), &receipt)?;
                 }
                 db::clear_sync_status(db_path, monitor_key, run_number)?;
                 if result.status == "imported" || result.status == "replaced" {
@@ -650,6 +684,27 @@ mod tests {
         assert!(download(&good.replace("Id: 123", "Id: 124"), b"abc").is_err());
         assert_eq!(download("Content-Type: application/json\r\n",
             br#"{"artifact_id":123,"run_number":17,"zip_base64":"YWJj"}"#).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn fallback_receipt_requires_current_revision_and_existing_run() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("fallback-sync-{}-{nonce}", std::process::id()));
+        let path = dir.join("db.sqlite");
+        db::initialize_database(&path).unwrap();
+        let runs = HashSet::from([17]);
+        let base = "https://project.supabase.co";
+        let key = "social_economic";
+        let id = STORAGE_FALLBACK_ID_BASE + 17;
+        let rev = "a".repeat(64);
+        let changed = "b".repeat(64);
+        assert!(!fallback_artifact_unchanged(&path, base, key, 17, id, Some(&rev), &runs).unwrap());
+        db::set_app_setting(&path, &verified_artifact_key(base, key, id), &fallback_receipt_value(17, Some(&rev)).unwrap()).unwrap();
+        assert!(fallback_artifact_unchanged(&path, base, key, 17, id, Some(&rev), &runs).unwrap());
+        assert!(!fallback_artifact_unchanged(&path, base, key, 17, id, Some(&changed), &runs).unwrap());
+        assert!(!fallback_artifact_unchanged(&path, base, key, 17, id, None, &runs).unwrap());
+        assert!(!fallback_artifact_unchanged(&path, base, key, 17, id, Some(&rev), &HashSet::new()).unwrap());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
