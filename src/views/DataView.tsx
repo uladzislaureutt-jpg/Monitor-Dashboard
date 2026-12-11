@@ -145,6 +145,20 @@ export function DataView({
     {access.profile.isAdmin && <section className="panel admin-access-panel">
       <div className="panel-head"><div><h3>{atx.title}</h3><p>{be ? "Одобрение новых операторов, роли и режим технических работ." : "Одобрение новых операторов, роли и режим технических работ."}</p></div><button className="secondary-button" disabled={adminBusy} onClick={refreshAdmin}>{adminBusy ? "…" : atx.refresh}</button></div>
       {adminError && <div className="notice error">{adminError}</div>}
+      {adminSnapshot && <div className="admin-access-block">
+        <h4>{be ? "Нагрузка Supabase" : "Нагрузка Supabase"}</h4>
+        <p className="muted">{be ? "Гадзінныя сігналы PostgreSQL, не білінгавыя гігабайты." : "Почасовые показатели PostgreSQL, не биллинговые гигабайты."}</p>
+        {adminSnapshot.resourceHealth?.latest ? <>
+          <p>{be ? "Апошні замер" : "Последний замер"}: {formatDate(adminSnapshot.resourceHealth.latest.sampled_at)} · {be ? "Дакладных інтэрвалаў за 24 г" : "Валидных интервалов за 24 ч"}: {adminSnapshot.resourceHealth.valid_hours_24h}</p>
+          {Date.now() - Date.parse(adminSnapshot.resourceHealth.latest.sampled_at) > 2 * 3600_000 && <p className="notice error">{be ? "Замеры састарэлі: праверце планавальнік." : "Замеры устарели: проверьте планировщик."}</p>}
+          <p>SQL API: {adminSnapshot.resourceHealth.latest.api_per_hour?.toLocaleString(formatLocale) ?? "—"}/{be ? "г" : "ч"} · {be ? "Транзакцыі" : "Транзакции"}: {adminSnapshot.resourceHealth.latest.transactions_per_hour?.toLocaleString(formatLocale) ?? "—"}/{be ? "г" : "ч"} · {be ? "Медыяна" : "Медиана"}: {adminSnapshot.resourceHealth.latest.baseline_api?.toLocaleString(formatLocale) ?? "—"}</p>
+          {adminSnapshot.resourceHealth.alerts_24h.length > 0 ? <div className="notice error">
+            <b>{be ? "Папярэджанні за 24 гадзіны" : "Предупреждения за 24 часа"}: {adminSnapshot.resourceHealth.alerts_24h.length}</b>
+            {adminSnapshot.resourceHealth.alerts_24h.map((item) => <p key={item.sampled_at}>{formatDate(item.sampled_at)} · {item.alert === "api_absolute" ? "SQL API ≥ 6000/ч" : item.alert === "api_spike" ? (be ? "Рост SQL API ў 3 разы" : "Рост SQL API в 3 раза") : item.alert === "transactions_absolute" ? (be ? "Транзакцыі ≥ 20000/г" : "Транзакции ≥ 20000/ч") : (be ? "Анамалія нагрузкі" : "Аномалия нагрузки")} · SQL API: {item.api_per_hour ?? "—"} · {be ? "Транзакцыі" : "Транзакции"}: {item.transactions_per_hour ?? "—"}</p>)}
+          </div> : <p className="muted">{adminSnapshot.resourceHealth.valid_hours_24h === 0 ? (be ? "Назапашванне даных: пакуль няма поўнага інтэрвалу." : "Накопление данных: пока нет полного интервала.") : (be ? "Парогавых анамалій у даступных замерах няма." : "Пороговых аномалий в доступных замерах нет.")}</p>}
+        </> : <p className="muted">{be ? "Даныя часова недаступныя." : "Данные временно недоступны."}</p>}
+        <p className="muted">{be ? "Фактычныя квоты Egress і Logs Ingest правярайце ў Supabase → Usage." : "Фактические квоты Egress и Logs Ingest проверяйте в Supabase → Usage."}</p>
+      </div>}
       {adminSnapshot && !adminSnapshot.presenceAvailable && <p className="muted">{be ? "Даныя пра наведванне часова недаступныя." : "Данные о посещениях временно недоступны."}</p>}
       <p className="muted">{be ? "Даты ўваходу і актыўнасці з’яўляюцца пасля абнаўлення праграмы ў карыстальніка; — азначае, што падзея яшчэ не зафіксаваная." : "Даты входа и активности появляются после обновления приложения у пользователя; — означает, что событие ещё не зафиксировано."}</p>
       <div className="admin-access-grid">
