@@ -811,6 +811,10 @@ export async function getAdminSnapshot(config: WorkroomConfig, session: Workroom
     monitorKey: row.monitor_key ? String(row.monitor_key) : null,
     createdAt: String(row.created_at ?? ""),
   }));
-  const snapshot: AdminSnapshot = { requests, users, monitors, userMonitors, audit, presenceAvailable: payload.presence_available === true };
+  const resource = payload.resource_health;
+  const snapshot: AdminSnapshot = { requests, users, monitors, userMonitors, audit,
+    presenceAvailable: payload.presence_available === true,
+    resourceHealth: resource && Array.isArray(resource.alerts_24h) && typeof resource.valid_hours_24h === "number" ? resource : null,
+  };
   return { snapshot, session: active };
 }
