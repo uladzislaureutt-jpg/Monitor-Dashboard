@@ -1,4 +1,4 @@
-import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
+import { coverageQueries, earlyMarkets, refineNews, splitNews } from "./coverage.ts";
 import { trace } from "./trace.ts";
 import { makeNewsSearch } from "./newscatcher.ts";
 import { candidateUrl, metadataPage, readPage, urlKey } from "./core.ts";
@@ -17,6 +17,25 @@ Deno.test("international queries retain the event participants and diversify lan
   ]);
   equal(rows.map(r => r.language), ["fr", "de", "fr"]);
   equal(rows.some(r => r.query.includes("Japanese")), false);
+});
+
+Deno.test("circulation mentioned by a dated source searches the preceding days in the cited markets", async () => {
+  const root = "https://desk.example.org/story", original = "https://document.example.org/Morozova-and-Petrov-transcript";
+  const title = "Опубликована стенограмма разговора Морозовой и Петрова";
+  const html = '<article><h1>' + title + '</h1><p>Текст появился во французских и польских изданиях.</p></article>';
+  const seed = { ...readPage(html, root, { url: root }), published: "2026-12-02T00:10:00Z" };
+  equal(earlyMarkets([{ ...seed, text: "Во Франции и Польше состоялись переговоры. Позже о них написали газеты." }], input.window), null);
+  equal(earlyMarkets([seed], { from: "2026-12-02", through: "2026-12-02" }), null);
+  const requests: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    tavily: async () => [{ url: "https://desk.example.org/update", title: "Marozova and Petrov discuss summit", excerpt: "Elena Morozova and Ivan Petrov discussed the summit." }],
+    brightSearch: async (queries, country, dates, _limit, count) => {
+      count(); equal(dates, { from: "2026-12-01", through: "2026-12-01" }); requests.push(country + ":" + queries[0]);
+      return { hits: country === "pl" ? [{ url: original, title: "Transcript of the conversation between …" }] : [], failures: 0 };
+    }, openArticle: async c => c.url === root ? seed : c.url === original ?
+      { ...readPage('<article><h1>Morozova and Petrov publish transcript</h1><p>Morozova and Petrov publish transcript</p></article>', original, c), published: "2026-12-01T09:00:00Z" } : metadataPage(c) });
+  equal(requests.sort(), ["fr:Morozova Petrov transcription conversation","pl:Morozova Petrov transkrypcja rozmowy"]);
+  ok(result.entries.some(e => e.url === original)); equal(result.earliestId, result.entries.find(e => e.url === original)?.id);
 });
 
 Deno.test("noisy news pagination stops and tries one narrower event query", async () => {
