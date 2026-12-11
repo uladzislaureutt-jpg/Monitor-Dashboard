@@ -1,10 +1,11 @@
-import {QUERY,VERSION,Source,Candidate,sourceFor} from './core.ts';
-import {Job,Runtime,Run,must,newscatcherSubscription,perigonLimits,reserve,readPages,searchPerigon} from './providers.ts';
+import {activeSources} from './catalog.ts';
+import {QUERY,VERSION,Candidate,sourceFor} from './core.ts';
+import {Job,Runtime,Run,must,newscatcherSubscription,perigonLimits,reserve,searchPerigon} from './providers.ts';
 import {perigonCatalog} from './perigon-scope.ts';
 
 export async function probe(rt:Runtime,job:Job){
  if(job.payload.catalog_scope){
-  const sources=await readPages<Source>(rt.db.from('l_news_sources').select('*').eq('enabled',true).order('country').order('domain'));
+  const sources=await activeSources(rt);
   const to=job.payload.to_at??new Date().toISOString(),from=job.payload.from_at??new Date(Date.parse(to)-26*3600000).toISOString();
   if(!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||Date.parse(from)>=Date.parse(to)||Date.parse(to)-Date.parse(from)>72*3600000)throw new Error('invalid_probe_window');
   const run={id:null,from_at:from,to_at:to,settings:{countries:[...new Set(sources.map(s=>s.country))],perigon_per_run:1,perigon_reserve:10},assistant_id:1,number:1} as unknown as Run;
