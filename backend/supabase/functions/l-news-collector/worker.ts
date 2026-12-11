@@ -1,6 +1,6 @@
 import {newsdataQueries,probeNewsdata,searchNewsdata} from './newsdata.ts';
 import {Candidate,Source,batches,buildCard,contentLevel,containsName,domainOf,perigonBudget,publisherArticleKey,publisherCopyKey,relevant,samePublisherHeadlineKey,sha,sourceFor,urlKey,validDate} from './core.ts';
-import {Job,Run,Runtime,must,newscatcherSubscription,perigonLimits,readPages,searchNewscatcher,searchPerigon} from './providers.ts';
+import {Job,Run,Runtime,must,newscatcherSubscription,perigonLimits,searchNewscatcher,searchPerigon} from './providers.ts';
 import {searchGdelt} from './gdelt.ts';
 import {recoverArticle} from './extraction.ts';
 import {translateCard} from './translation.ts';
@@ -9,17 +9,15 @@ import {assistantId,cloroCountries,currentsPlans,probeAssistant2,submitCloro,pol
 import {thenewsPlans,searchTheNews,continueDiscovery,discoveryJobKey,thenewsSplitPlans} from './discovery.ts';
 import {perigonCatalog,budgetedCatalogPlans,splitPerigonPlan} from './perigon-scope.ts';
 import {thenewsPlanBudget} from './discovery-budget.ts';
+import {activeSources,activeSource,sourcesForCandidates,recoverySources} from './catalog.ts';
 
 export async function enqueue(rt:Runtime,run:string|null,kind:string,payload:any,key:string,available?:string){
  const result=await rt.db.from('l_news_jobs').upsert({run_id:run,kind,payload,dedupe_key:key,...(available?{available_at:available}:{})},{onConflict:'dedupe_key',ignoreDuplicates:true});must(result);
 }
-async function sourcesFor(rt:Runtime):Promise<Source[]>{
- return readPages<Source>(rt.db.from('l_news_sources').select('*').eq('enabled',true).order('country').order('domain'));
-}
 async function setup(rt:Runtime,job:Job,run:Run){
  const warnings:string[]=[];
  const second=assistantId(run)===2;
- const sources=(await sourcesFor(rt)).filter(source=>run.settings.countries.includes(source.country));
+ const sources=(await activeSources(rt)).filter(source=>run.settings.countries.includes(source.country));
  try{warnings.push(...(await indexGithub(rt)).warnings);}catch{warnings.push('GitHub-индекс временно недоступен; повторы дополнительно объединяются в приложении');}
  if(assistantId(run)===3){
   if(rt.secret('NEWSDATA_API_KEY'))for(const [query_index] of newsdataQueries().entries())await enqueue(rt,run.id,'newsdata',{query_index,page:1},run.id+':newsdata:'+query_index+':root');else warnings.push('NewsData: ключ отсутствует');
@@ -148,13 +146,13 @@ async function ingest(rt:Runtime,job:Job,run:Run,candidates:Candidate[],sources:
  return counts;
 }
 
-async function article(rt:Runtime,job:Job,run:Run,sources:Source[]){
+async function article(rt:Runtime,job:Job,run:Run){
  const item=must(await rt.db.from('l_news_items').select('*').eq('id',job.payload.item_id).single());
  if(item.state==='ready'||item.reason==='canonical_duplicate')return {duplicate:true};
- const source=sources.find(s=>s.domain===item.source_domain);if(!source)throw new Error('source_not_in_catalog');
+ const source=await activeSource(rt,item.source_domain);if(!source)throw new Error('source_not_in_catalog');
  let c=item.original as Candidate;let level=item.content_level,strategy='provider',attempts:any[]=[];
  // Persist extraction independently of translation, so retries reuse its bytes.
- if(!item.original.extraction_done){const recovered=await recoverArticle(rt,job,run,c,source,sources);c=recovered.candidate;level=recovered.level;strategy=recovered.strategy;attempts=recovered.attempts;
+ if(!item.original.extraction_done){const recovered=await recoverArticle(rt,job,run,c,source,()=>recoverySources(rt));c=recovered.candidate;level=recovered.level;strategy=recovered.strategy;attempts=recovered.attempts;
   must(await rt.db.from('l_news_items').update({original:{...c,extraction_done:true,extraction_strategy:strategy,extraction_attempts:attempts},content_level:level}).eq('id',item.id));
  }else strategy=item.original.extraction_strategy||'cached_original';
  const published=validDate(c.published_at,run.from_at,run.to_at);
@@ -225,7 +223,7 @@ export async function workOne(rt:Runtime,job:Job){
   const item=must(await rt.db.from('l_news_items').select('*').eq('id',job.payload.item_id).single());
   if(item.state!=='ready'||containsName(item.card?.provenance?.evidence||''))return {unchanged:true};
   const rel=relevant(item.original);if(!rel.pass)return {unchanged:true};
-  const source=(await sourcesFor(rt)).find(s=>s.domain===item.source_domain)!;
+  const source=await activeSource(rt,item.source_domain);if(!source)throw new Error('source_not_in_catalog');
   const translated=await translateCard(rt,job,run,item.original,source,rel.evidence);
   if(!translated.accepted)return {unchanged:true};
   item.card.publication.excerpt=translated.lead;item.card.provenance.evidence=rel.evidence;
@@ -233,19 +231,19 @@ export async function workOne(rt:Runtime,job:Job){
   must(await rt.db.from('l_news_items').update({card:item.card,revision,updated_at:new Date().toISOString()}).eq('id',item.id));return {repaired:true};
  }
  if(job.kind==='setup')return setup(rt,job,run);
- const sources=await sourcesFor(rt);
  if(job.kind==='cloro'){
   const submitted=await submitCloro(rt,job,run);
   if(submitted.capped)return {capped:true,provider:'cloro'};
   await enqueue(rt,run.id,'cloro_poll',submitted,run.id+':cloro_poll:'+job.id,new Date(Date.now()+2000).toISOString());
   return {submitted:true,country:job.payload.country};
  }
- if(job.kind==='article')return article(rt,job,run,sources);
+ if(job.kind==='article')return article(rt,job,run);
  if(['perigon','newscatcher','gdelt','currents','thenews','cloro_poll','newsdata'].includes(job.kind)){
   if(['currents','thenews','newsdata'].includes(job.kind)){const cap=await rt.db.from('l_news_run_items').select('item_id',{count:'exact',head:true}).eq('run_id',run.id);if(cap.error)throw cap.error;if((cap.count||0)>=run.settings.candidate_limit)return {warnings:['Достигнут лимит кандидатов на сбор; дальнейшие поисковые обращения остановлены.']};}
   const found:any=job.kind==='newsdata'?await searchNewsdata(rt,job,run):job.kind==='cloro_poll'?await pollCloro(rt,job):job.kind==='thenews'?await searchTheNews(rt,job,run):job.kind==='currents'?await searchCurrents(rt,job,run):job.kind==='perigon'?await searchPerigon(rt,job,run):job.kind==='newscatcher'?await searchNewscatcher(rt,job,run):await searchGdelt(rt,job,run);
   if(found.capped)return {capped:true,provider:job.kind};
   if(found.retry_at||(job.kind==='gdelt'&&found.warnings))return found;
+  const sources=await sourcesForCandidates(rt,found.candidates.map((c:Candidate)=>c.url),job.kind==='thenews'?(job.payload.domains??[]):[]);
   const result=await ingest(rt,job,run,found.candidates,sources);
   let extend=found.next&&!result.capped;
   let room=true;
