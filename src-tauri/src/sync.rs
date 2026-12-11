@@ -604,6 +604,54 @@ fn sync_server_github(
 mod tests {
     use super::*;
 
+    // Exercise the real reqwest transport and both negotiated response formats.
+    #[test]
+    fn zip_transport_accepts_binary_and_legacy_and_rejects_mismatch() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        fn download(headers: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n", body.len(), headers);
+            let body = body.to_vec();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut received = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 { break; }
+                    received.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&received[..pos]);
+                        let length = head.lines().find_map(|line| {
+                            let (key, val) = line.split_once(':')?;
+                            if key.eq_ignore_ascii_case("content-length") { val.trim().parse::<usize>().ok() } else { None }
+                        }).unwrap_or(0);
+                        if received.len() >= pos + 4 + length {
+                            assert!(String::from_utf8_lossy(&received[pos + 4..]).contains("zip-v1"));
+                            break;
+                        }
+                    }
+                }
+                stream.write_all(reply.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+            });
+            let client = Client::builder().timeout(Duration::from_secs(5)).no_proxy().build().unwrap();
+            let result = server_download_zip(&client, &format!("http://{addr}"), "anon", "token",
+                serde_json::json!({"action":"download"}), 123, 17);
+            handle.join().unwrap();
+            result
+        }
+        let good = "Content-Type: application/zip\r\nX-Monitor-Artifact-Id: 123\r\nX-Monitor-Run-Number: 17\r\nX-Monitor-Sha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\r\n";
+        assert_eq!(download(good, b"abc").unwrap(), b"abc");
+        assert!(download(good, b"abd").is_err());
+        assert!(download(&good.replace("Id: 123", "Id: 124"), b"abc").is_err());
+        assert_eq!(download("Content-Type: application/json\r\n",
+            br#"{"artifact_id":123,"run_number":17,"zip_base64":"YWJj"}"#).unwrap(), b"abc");
+    }
+
     #[test]
     fn binary_download_rejects_missing_or_corrupted_checksum() {
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
