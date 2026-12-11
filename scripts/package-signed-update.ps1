@@ -13,6 +13,7 @@ $signer = Join-Path $env:RUNNER_TEMP 'monitor-signer/node_modules/.bin/tauri.cmd
 if (-not (Test-Path $signer)) { throw 'Pinned Tauri signer missing' }
 & $signer signer sign --app-version $version $path
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$path.sig")) { throw 'Version-bound signing failed' }
+# Verification runs in a separate step without the private key.
 $signature = (Get-Content "$path.sig" -Raw).Trim()
 if (-not $signature) { throw 'Missing signature' }
 $url = "https://github.com/uladzislaureutt-jpg/Monitor-Updates/releases/download/v$version/$name"
