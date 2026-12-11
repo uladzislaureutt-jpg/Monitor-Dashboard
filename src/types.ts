@@ -16,6 +16,8 @@ export type WorldTrendsOverview = {
 };
 export type WorldBelarusPublication = {
   documentId: string; source: string; title: string; url: string;
+  lead?: string; originalTitle?: string; originalLead?: string;
+  translationStatus?: "translated" | "pending" | "";
   publishedAt: string | null; observedAt: string; information: string; reason: string;
   kind: "fact" | "statement" | "analysis" | "unconfirmed"; evidence: string;
   textStatus: "full_text" | "excerpt" | "headline_lead" | "headline";
