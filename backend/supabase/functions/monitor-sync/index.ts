@@ -83,6 +83,27 @@ function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
+// Explicit negotiation preserves the JSON contract for all installed clients.
+async function bundleResponse(payload: any, monitorKey: string, artifactId: number, run: number, name: string, bytes: Uint8Array) {
+  if (payload?.response_format === "zip-v1") {
+    const digest = await sha256Hex(bytes);
+    return new Response(new Uint8Array(bytes).buffer, {
+      status: 200,
+      headers: {
+        ...headers,
+        "Content-Type": "application/zip",
+        "Cache-Control": "private, no-store",
+        "Access-Control-Expose-Headers": "X-Monitor-Artifact-Id, X-Monitor-Run-Number, X-Monitor-Sha256",
+        "X-Monitor-Artifact-Id": String(artifactId),
+        "X-Monitor-Run-Number": String(run),
+        "X-Monitor-Sha256": digest,
+      },
+    });
+  }
+  return json({ ok: true, monitor_key: monitorKey, artifact_id: artifactId,
+    run_number: run, name, zip_base64: bytesToBase64(bytes), size_in_bytes: bytes.byteLength });
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (req.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
@@ -267,9 +288,7 @@ Deno.serve(async (req: Request) => {
       } catch {
         return json({ error: "FALLBACK_BUNDLE_INVALID" }, 502);
       }
-      return json({ ok: true, monitor_key: monitorKey, artifact_id: artifactId,
-        run_number: run, name: cfg.prefix + run,
-        zip_base64: bytesToBase64(bytes), size_in_bytes: bytes.byteLength });
+      return bundleResponse(payload, monitorKey, artifactId, run, cfg.prefix + run, bytes);
     }
     if (!token) return json({ error: "SYNC_TOKEN_NOT_CONFIGURED" }, 503);
 
@@ -333,15 +352,7 @@ Deno.serve(async (req: Request) => {
       try { bytes=await filterWorldBundle(bytes,payload.world_cache); }
       catch { return json({error:'WORLD_DELTA_FAILED'},502); }
     }
-    return json({
-      ok: true,
-      monitor_key: monitorKey,
-      artifact_id: artifactId,
-      run_number: run,
-      name: String(meta.name),
-      zip_base64: bytesToBase64(bytes),
-      size_in_bytes: bytes.length,
-    });
+    return bundleResponse(payload, monitorKey, artifactId, run, String(meta.name), bytes);
   }
 
   return json({ error: "UNKNOWN_ACTION" }, 400);
