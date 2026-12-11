@@ -38,33 +38,15 @@ async function worker(){
 }
 
 async function status(assistant:number,terminalId?:string){
- const now=Date.now(), dayMs=86400000;
- const [settings,runs,providers,sources,usage]=await Promise.all([
+ const now=new Date().toISOString();
+ const [settings,runs,providers,sources,usageResult]=await Promise.all([
   db.from(assistant===3?'l_news_newsdata_settings':assistant===2?'l_news_assistant2_settings':'l_news_settings').select('*').single(),
   db.from('l_news_runs').select('id,number,assistant_id,assistant_number,status,from_at,to_at,settings,counters,warnings,revision,created_at,completed_at').eq('assistant_id',assistant).order('created_at',{ascending:false}).limit(5),
   db.from('l_news_provider_state').select('*'),
   readPages(db.from('l_news_sources').select('country,baseline,coverage').eq('enabled',true).order('domain')),
-  readPages<{provider:string;endpoint:string;status:number|null;credits:number|string|null;created_at:string;billable?:boolean}>(
-   db.from('l_news_usage').select('provider,endpoint,billable,status,credits,created_at')
-    .gte('created_at',new Date(now-32*dayMs).toISOString()).order('id'))
+  db.rpc('l_news_status_usage',{p_now:now})
  ]);
- const newscatcher_usage={days:30,credits:0,assistant:0,event:0,diagnostic:0,unconfirmed:0};
- for(const row of usage){
-  if(row.provider!=='newscatcher'||Date.parse(row.created_at)<now-newscatcher_usage.days*dayMs)continue;
-  if(row.credits===null){newscatcher_usage.unconfirmed++;continue;}
-  const credits=Number(row.credits);
-  newscatcher_usage.credits+=credits;
-  const category=row.endpoint==='event_articles'?'event':row.endpoint==='articles'?'assistant':'diagnostic';
-  newscatcher_usage[category]+=credits;
- }
- const newsdata_usage={unconfirmed:usage.filter(row=>row.provider==='newsdata'&&row.credits===null).length};
- const diagnostic_usage={days:30,cloro_credits:0,currents_requests:0,thenews_requests:0};
- for(const row of usage){
-  if(Date.parse(row.created_at)<now-30*dayMs||!row.endpoint.startsWith('assistant2_'))continue;
-  if(row.provider==='cloro')diagnostic_usage.cloro_credits+=Number(row.credits??0);
-  if(row.billable!==false&&row.provider==='currents')diagnostic_usage.currents_requests++;
-  if(row.billable!==false&&row.provider==='thenews')diagnostic_usage.thenews_requests++;
- }
+ const {newscatcher_usage,diagnostic_usage,newsdata_usage}=must(usageResult);
  const localizedRuns=(must(runs) as any[]).map(run=>({
    ...run,warnings:Array.isArray(run.warnings)?run.warnings.map(warningRu):[]
   }));
