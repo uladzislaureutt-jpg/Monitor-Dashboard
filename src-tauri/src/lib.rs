@@ -9,6 +9,7 @@ mod networks_sync;
 mod report;
 mod sync;
 mod transcription_coverage;
+mod updates;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -706,6 +707,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::UpdateState::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_title(&format!("Monitor {}", app.package_info().version))?;
@@ -713,12 +716,18 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             let db_path = app_data_dir.join("monitor-dashboard.sqlite3");
             db::initialize_database(&db_path).map_err(std::io::Error::other)?;
-            let seed_path = app.path().resolve(operator_seed::RESOURCE_PATH, tauri::path::BaseDirectory::Resource)?;
-            operator_seed::import_if_needed(&db_path, &seed_path).map_err(std::io::Error::other)?;
+            // Public update builds must not carry the private archive seed.
+            // Existing databases remain unchanged; new users use normal authorized sync.
+            if option_env!("MONITOR_UPDATER_ENABLED") != Some("1") {
+                let seed_path = app.path().resolve(operator_seed::RESOURCE_PATH, tauri::path::BaseDirectory::Resource)?;
+                operator_seed::import_if_needed(&db_path, &seed_path).map_err(std::io::Error::other)?;
+            }
             app.manage(AppState { db_path });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::prepare_monitor_update,
+            updates::install_monitor_update,
             get_database_stats,
             get_performance_report,
             record_ui_longtask,

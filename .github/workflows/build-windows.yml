@@ -3,6 +3,11 @@ run-name: "Windows installer · ${{ github.workflow }} · ${{ github.head_ref ||
 
 on:
   workflow_dispatch:
+    inputs:
+      signed_update:
+        description: 'Build signed update (protected release branch only)'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'scripts/ci-scope.py'
@@ -26,7 +31,7 @@ on:
       - 'scripts/package-operator.ps1'
       - '.github/workflows/build-windows.yml'
   push:
-    branches: [main]
+    branches: [main, 'release/signed-*']
 
 permissions:
   contents: read
@@ -64,8 +69,11 @@ jobs:
 
   build-windows:
     needs: scope
-    if: needs.scope.outputs.run == 'true'
+    if: needs.scope.outputs.run == 'true' || (github.event_name == 'workflow_dispatch' && inputs.signed_update) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/signed-'))
     runs-on: windows-latest
+    environment: ${{ ((github.event_name == 'workflow_dispatch' && inputs.signed_update && startsWith(github.ref, 'refs/heads/release/')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/signed-'))) && 'monitor-signing' || 'monitor-validation' }}
+    env:
+      SIGNED_UPDATE: ${{ (github.event_name == 'workflow_dispatch' && inputs.signed_update && startsWith(github.ref, 'refs/heads/release/')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/signed-')) }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -129,21 +137,69 @@ jobs:
           Remove-Item -Recurse -Force package
           Remove-Item -Force $archive.FullName
 
+      - name: Reject signing from non-release branches
+        if: github.event_name == 'workflow_dispatch' && inputs.signed_update && !startsWith(github.ref, 'refs/heads/release/')
+        run: throw 'Use a reviewed release branch for signing'
+        shell: pwsh
+
+      - name: Configure signed release updater
+        if: env.SIGNED_UPDATE == 'true'
+        shell: pwsh
+        env:
+          MONITOR_UPDATER_PUBLIC_KEY: ${{ vars.MONITOR_UPDATER_PUBLIC_KEY }}
+        run: ./scripts/configure-signed-updater.ps1
+
       - name: Build Tauri Windows installer
         run: npm run tauri build -- --bundles nsis
+
+      - name: Prepare pinned version-aware signer
+        if: env.SIGNED_UPDATE == 'true'
+        shell: pwsh
+        run: npm install --prefix "$env:RUNNER_TEMP/monitor-signer" --no-save --package-lock=false --no-audit --no-fund @tauri-apps/cli@2.12.0
+
+      - name: Sign installer and create manifest
+        if: env.SIGNED_UPDATE == 'true'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MONITOR_UPDATER_PUBLIC_KEY: ${{ vars.MONITOR_UPDATER_PUBLIC_KEY }}
+        run: ./scripts/package-signed-update.ps1
+
+      - name: Verify installer against public key and release version
+        if: env.SIGNED_UPDATE == 'true'
+        shell: pwsh
+        env:
+          MONITOR_UPDATER_PUBLIC_KEY: ${{ vars.MONITOR_UPDATER_PUBLIC_KEY }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $file = "dist-signed-update/Monitor_${version}_x64-setup.exe"
+          cargo run --quiet --manifest-path scripts/update-verifier/Cargo.toml -- $file "$file.sig" $version
+          if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
+
+      - name: Upload signed release assets for administrator approval
+        if: env.SIGNED_UPDATE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-signed-release-windows-x64
+          path: dist-signed-update/*
+          if-no-files-found: error
+          compression-level: 0
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: monitor-dashboard-windows-x64
+          name: ${{ env.SIGNED_UPDATE == 'true' && 'monitor-dashboard-windows-x64' || 'monitor-dashboard-windows-x64-validation' }}
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
       - name: Package installer, verified archive and operator instructions
+        if: env.SIGNED_UPDATE == 'true'
         shell: pwsh
         run: ./scripts/package-operator.ps1
 
       - name: Upload complete operator kit
+        if: env.SIGNED_UPDATE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: monitor-operator-kit-windows-x64
