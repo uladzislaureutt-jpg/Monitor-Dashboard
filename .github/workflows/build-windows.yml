@@ -166,6 +166,17 @@ jobs:
           MONITOR_UPDATER_PUBLIC_KEY: ${{ vars.MONITOR_UPDATER_PUBLIC_KEY }}
         run: ./scripts/package-signed-update.ps1
 
+      - name: Verify installer against public key and release version
+        if: env.SIGNED_UPDATE == 'true'
+        shell: pwsh
+        env:
+          MONITOR_UPDATER_PUBLIC_KEY: ${{ vars.MONITOR_UPDATER_PUBLIC_KEY }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $file = "dist-signed-update/Monitor_${version}_x64-setup.exe"
+          cargo run --quiet --manifest-path scripts/update-verifier/Cargo.toml -- $file "$file.sig" $version
+          if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
+
       - name: Upload signed release assets for administrator approval
         if: env.SIGNED_UPDATE == 'true'
         uses: actions/upload-artifact@v4
