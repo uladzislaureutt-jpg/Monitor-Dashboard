@@ -69,6 +69,29 @@ function namedGroups(task: string) {
     .filter(group => group.length).map(group => group.map(nameKey));
 }
 
+// Use spellings seen in search results only to build a query; the publisher's page
+// must still pass matchesEvent. A surname given as part of a full name in a source
+// takes precedence over a different machine-transliterated headline spelling.
+export function internationalNames(task: string, titles: string[]) {
+  const scores = new Map<string, number>();
+  for (const title of titles.slice(0, 24)) {
+    const inText = new Map<string, number>();
+    for (const match of title.slice(0, 900).matchAll(/(?<!\p{L})\p{Lu}[\p{Ll}\p{M}’'-]{2,}/gu)) {
+      const name = match[0]; if (!/^\p{Script=Latin}/u.test(name)) continue;
+      const full = /\p{Lu}[\p{Ll}\p{M}’'-]{2,}\s+$/u.test(title.slice(Math.max(0, match.index - 45), match.index));
+      inText.set(name, Math.max(inText.get(name) || 0, full ? 4 : 1));
+    }
+    for (const [name, weight] of inText) scores.set(name, (scores.get(name) || 0) + weight);
+  }
+  const ordered = [...scores].sort((a,b) => b[1] - a[1]).map(([name]) => name);
+  const names = new Set<string>();
+  for (const group of namedGroups(task)) {
+    const name = ordered.find(word => group.includes(nameKey(word)));
+    if (name) names.add(name);
+  }
+  return names.size >= 2 ? [...names].slice(0, 3) : [];
+}
+
 // A translated discovery query may share names but no lexical stems with its seed.
 export function translatedAnchors(query: string, task: string) {
   if (/\p{Script=Cyrillic}/u.test(query) === /\p{Script=Cyrillic}/u.test(task)) return false;

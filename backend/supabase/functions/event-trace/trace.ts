@@ -1,11 +1,11 @@
 import { hasSharedPassage, provenanceGraph, sourceIdentity, type SourceMention, type UnresolvedSource } from "./attribution.ts";
 import { MAX_PAGES, candidateUrl, isPublicationUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, telegramChannelKey, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
 import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily, translateQuery } from "./providers.ts";
-import { attributedSummary, channelSearchTerm, conflictsWithPlace, matchesChannelName, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
+import { attributedSummary, channelSearchTerm, conflictsWithPlace, internationalNames, matchesChannelName, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
 import { makeNewsSearch, newscatcherConfigured, newscatcherPage, newsPageLimit, type NewsAccounting, type NewsCandidate, type NewsSearch } from "./newscatcher.ts";
 import { reserveRead } from "./access.ts";
 import { createSession, once, pendingSources, queryKey, safeFailure, type QueryLog, type TraceSession } from "./recovery.ts";
-import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
+import { coverageQueries, earlyMarkets, refineNews, splitNews } from "./coverage.ts";
 
 export type TraceInput = { task: string; window: Window; locale: "ru" | "be" };
 export type TraceStage = "search" | "sources" | "reserve" | "summary";
@@ -33,7 +33,7 @@ function countryHint(task: string) {
 
 const socialListing = /(?:^|\.)(?:instagram\.com|facebook\.com|threads\.com|vk\.com|vk\.ru|tiktok\.com|x\.com|youtube\.com|youtu\.be)$/i;
 
-export function rankSearch(candidates: Candidate[], topic: string, variants: string[], country: string | null) {
+export function rankSearch(candidates: Candidate[], topic: string, variants: string[], country: string | null, usePathHint = false) {
   const scored = new Map<string, { row: Candidate; score: number; host: string }>();
   for (const row of candidates) {
     const url = candidateUrl(row.url);
@@ -43,8 +43,15 @@ export function rankSearch(candidates: Candidate[], topic: string, variants: str
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
     const title = row.title || "";
-    if ((title || row.excerpt) && !matchesEvent(title, row.excerpt || "", topic, variants)) continue;
-    let score = matchesEvent(title, row.excerpt || "", topic, variants) && title ? 8 : 0;
+    let hint = row.excerpt || "";
+    if (usePathHint) {
+      // Some regional indexes truncate the headline. The URL can select a page to
+      // open, but never supplies the excerpt, date or evidence on the resulting card.
+      try { hint += " " + decodeURIComponent(parsed.pathname.split("/").at(-1) || "").replace(/[-_]/gu, " "); } catch { /* Invalid encoding. */ }
+    }
+    const relevant = matchesEvent(title, hint, topic, variants) || (usePathHint && matchesEvent(hint, title, topic, variants));
+    if ((title || row.excerpt) && !relevant) continue;
+    let score = relevant && title ? 8 : 0;
     if (country && host.endsWith("." + country)) score += 2;
     if (/\.gov\.(?:by|ru)$|\.gouv\.fr$/.test(host)) score += 3;
     if (telegramPostKey(url)) score += 4;
@@ -167,7 +174,9 @@ export async function trace(input: TraceInput,
   const saveJournal = () => checkpoint("sources", snapshot());
   const queryLog = (provider: QueryLog["provider"], query: string, dates: Window, page?: number): QueryLog => ({
     provider, query, from: dates.from, through: dates.through, ...(page ? { page } : {}),
-    purpose: dates.from === null && input.window.from !== null ? "source" : "coverage", received: 0, accepted: 0, status: "started",
+    purpose: (dates.from === null && input.window.from !== null) ||
+      (provider === "bright" && dates.through && input.window.through && dates.through < input.window.through) ? "source" : "coverage",
+    received: 0, accepted: 0, status: "started",
   });
   adapters = { ...actual,
     openArticle: async (candidate, limit, budget) => {
@@ -202,8 +211,13 @@ export async function trace(input: TraceInput,
       catch { return null; }
     },
     brightSearch: async (queries, country, dates, limit, attempt) => {
-      const key = queryKey("bright", JSON.stringify([queries, country]), dates.from, dates.through);
-      if (!session.operations[key] && session.diagnostics.queries.filter(q => q.provider === "bright").length >= 2) return { hits: [], failures: 0 };
+      let key = queryKey("bright", JSON.stringify([queries, country]), dates.from, dates.through);
+      if (!session.operations[key]) {
+        const free = Math.max(0, 2 - session.diagnostics.queries.filter(q => q.provider === "bright").length);
+        queries = queries.slice(0, free);
+        if (!queries.length) return { hits: [], failures: 0 };
+        key = queryKey("bright", JSON.stringify([queries, country]), dates.from, dates.through);
+      }
       const logs: QueryLog[] = session.operations[key] ? [] : queries.slice(0, 2).map(query => queryLog("bright", query, dates));
       session.diagnostics.queries.push(...logs);
       try { return await once(session, key, saveJournal, async () => {
@@ -661,6 +675,25 @@ export async function trace(input: TraceInput,
   session.diagnostics.languages = [...new Set(international.filter(row => generalQueries.includes(row.query)).map(row => row.language))];
   const matches = await Promise.all(generalQueries.map(query => searchTavily(query)));
   coverageDone = true;
+  const earlier = earlyMarkets(pages.values(), input.window);
+  if (earlier && deadline - Date.now() > 10000) {
+    const participants = internationalNames(topic, matches.flat().map(row => [row.title, row.excerpt].filter(Boolean).join(". ")));
+    if (participants.length) {
+      const names = participants.join(" ");
+      const regional = await Promise.all(earlier.markets.map(async market => {
+        const query = earlier.transcript ? names + " " + market.transcript : names;
+        const result = await adapters.brightSearch([query], market.code, earlier.dates, deadline, () => { search.brightData++; });
+        const sent = session.diagnostics.queries.some(log => log.provider === "bright" && log.query === query && log.from === earlier.dates.from &&
+          log.through === earlier.dates.through && log.dispatched);
+        const language = market.code === "gb" || market.code === "us" ? "en" : market.code;
+        if (sent && !session.diagnostics.languages.includes(language)) session.diagnostics.languages.push(language);
+        return result;
+      }));
+      if (regional.some(group => group.failures)) warnings.add("bright_unavailable");
+      variants = [...new Set([...variants, names])];
+      await open(rankSearch(interleave(regional.map(group => group.hits)), topic, variants, null, true), 3);
+    }
+  }
   await open(rankSearch(interleave(matches), topic, variants, country), 8);
   await checkpoint("sources", snapshot());
 
