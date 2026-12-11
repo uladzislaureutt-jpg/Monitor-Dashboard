@@ -83,7 +83,7 @@ async function apifyReserve(candidate: Candidate, deadline: number, session: Tra
     try {
       const run = await once(session, "apify-start:" + urlKey(candidate.url), save, () => apify(
         `acts/${actor}/runs?build=${build}&timeout=45&memory=256&maxTotalChargeUsd=0.01&waitForFinish=0`, deadline,
-        isTelegram ? { channels: [candidate.url], maxMessagesPerChannel: channel ? 20 : 1, maxItems: channel ? 20 : 1, includeChannelInfo: false,
+        isTelegram ? { channels: [channel ? "https://t.me/" + channel : candidate.url], maxMessagesPerChannel: channel ? 20 : 1, maxItems: channel ? 20 : 1, includeChannelInfo: false,
           // Filter the bounded date window locally using complete post text across languages.
           ...(channel && from ? { newerThan: from + "T00:00:00+03:00" } : {}),
           ...(channel && through ? { olderThan: through + "T23:59:59.999+03:00" } : {}) } : {

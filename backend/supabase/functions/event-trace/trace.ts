@@ -1,7 +1,7 @@
 import { hasSharedPassage, provenanceGraph, sourceIdentity, type SourceMention, type UnresolvedSource } from "./attribution.ts";
 import { MAX_PAGES, candidateUrl, isPublicationUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, telegramChannelKey, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
 import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily, translateQuery } from "./providers.ts";
-import { attributedSummary, conflictsWithPlace, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
+import { attributedSummary, channelSearchTerm, conflictsWithPlace, matchesChannelName, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
 import { makeNewsSearch, newscatcherConfigured, newscatcherPage, newsPageLimit, type NewsAccounting, type NewsCandidate, type NewsSearch } from "./newscatcher.ts";
 import { reserveRead } from "./access.ts";
 import { createSession, once, pendingSources, queryKey, safeFailure, type QueryLog, type TraceSession } from "./recovery.ts";
@@ -632,10 +632,20 @@ export async function trace(input: TraceInput,
     const query = plain([speaker, quotation ? quotation.split(/\s+/u).slice(0, 12).join(" ") : compact].filter(Boolean).join(" "), 240);
     if (query) {
       const hits = await searchTavily(query, ["t.me"], true);
-      const posts = hits.filter(hit => candidateUrl(hit.url) && (telegramPostKey(hit.url) ||
-        (telegramChannelKey(hit.url) && mention && sourceIdentity(mention, { publisher: hit.title || "", url: hit.url }))))
-        .sort((a, b) => Number(Boolean(telegramPostKey(b.url))) - Number(Boolean(telegramPostKey(a.url))));
+      const term = channelSearchTerm(topic);
+      const targets = new Map<string, Candidate>();
+      for (const hit of hits) {
+        const url = candidateUrl(hit.url); if (!url) continue;
+        if (telegramPostKey(url)) { targets.set(url, hit); continue; }
+        const channel = telegramChannelKey(url);
+        if (!channel || !mention || !(sourceIdentity(mention, { publisher: hit.title || "", url }) ||
+          matchesChannelName(mention.name, channel, hit.title || ""))) continue;
+        const target = "https://t.me/s/" + channel + (term ? "?q=" + encodeURIComponent(term) : "");
+        targets.set(target, { ...hit, url: target });
+      }
+      const posts = [...targets.values()].sort((a, b) => Number(Boolean(telegramPostKey(b.url))) - Number(Boolean(telegramPostKey(a.url))));
       await open(posts.map(hit => ({ ...hit, referenced: true, searchedSource: true })), 2);
+      await open([...discoveredPosts.values()], 2);
       await expandSources(false);
     }
   }
