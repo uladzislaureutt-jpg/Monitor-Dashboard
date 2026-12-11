@@ -176,7 +176,9 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
     const channel = telegramChannelKey(candidate.url);
     const knownFeed = platformFeed(candidate.url);
     const before = channel && new URL(candidate.url).searchParams.get("before");
-    const channelUrl = channel && ("https://t.me/s/" + channel + (before && /^[1-9]\d{0,10}$/.test(before) ? "?before=" + before : ""));
+    const term = channel && plain(new URL(candidate.url).searchParams.get("q"), 80);
+    const suffix = term ? "?q=" + encodeURIComponent(term) : before && /^[1-9]\d{0,10}$/.test(before) ? "?before=" + before : "";
+    const channelUrl = channel && ("https://t.me/s/" + channel + suffix);
     const page = await download(channelUrl || candidate.url, "html", knownFeed ? deadlineSignal(deadline, 2800) : signal).catch(() => null);
     if (page && "resource" in page) return result(metadataPage({ ...candidate, url: page.url }, "unsupported"));
     const home = page && redirectedToHome(candidate.url, page.url);

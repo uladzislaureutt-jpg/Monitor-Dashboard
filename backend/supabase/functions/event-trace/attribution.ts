@@ -33,7 +33,8 @@ function sourceName(value: string) {
   const text = clean(value, 150).replace(/^[«“"'\s]+|[»”"'\s]+$/gu, "");
   if (/https?:\/\//i.test(text)) return null;
   // A role may precede a named reporter, agency, organisation or account.
-  const proper = text.match(/[@\p{Lu}][\p{L}\p{M}\d@.'’\-]*(?:\s+[\p{Lu}][\p{L}\p{M}\d.'’\-]*){0,4}/gu);
+  const identity = text.split(/\s+(?:в\s+(?:(?:сво[её]м|личном)\s+)?(?:Telegram|Телеграм)[- ]канале|on\s+(?:(?:his|her|their)\s+)?Telegram)(?=\s|[.,;:]|$)/iu)[0];
+  const proper = identity.match(/[@\p{Lu}][\p{L}\p{M}\d@.'’\-]*(?:\s+[\p{Lu}][\p{L}\p{M}\d.'’\-]*){0,4}/gu);
   const role = /корреспондент|журналист|военкор|reporter|correspondent|journalist/iu.test(text);
   const name = proper?.at(role ? -1 : 0) || (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{M}]{2,60}$/u.test(text) ? text : null);
   return name && name.length >= 2 && !/^(?:Он|Она|Они|Как|Это|The|This|We|В|На|По)$/u.test(name) ? clean(name, 100) : null;

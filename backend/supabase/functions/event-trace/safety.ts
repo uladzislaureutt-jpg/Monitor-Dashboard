@@ -40,9 +40,25 @@ const letters: Record<string, string> = {
   а:"a",б:"b",в:"v",г:"g",ґ:"g",д:"d",е:"e",ё:"e",ж:"zh",з:"z",и:"i",і:"i",й:"i",к:"k",л:"l",м:"m",
   н:"n",о:"o",п:"p",р:"r",с:"s",т:"t",у:"u",ў:"u",ф:"f",х:"h",ц:"ts",ч:"ch",ш:"sh",щ:"sh",ы:"y",э:"e",ю:"yu",я:"ya",ь:"",ъ:"",
 };
+function latinName(word: string) {
+  return words(word).join("").replace(/[а-яёіўґ]/gu, letter => letters[letter] ?? letter)
+    .normalize("NFKD").replace(/\p{M}/gu, "");
+}
+
+// Discovery hint only. A handle can resemble an author's surname without proving authorship.
+export function matchesChannelName(name: string, handle: string, title: string) {
+  const surname = latinName(words(name).at(-1) || "");
+  return surname.length >= 4 && (latinName(handle).includes(surname) || latinName(title).includes(surname));
+}
+
+export function channelSearchTerm(topic: string) {
+  const names = [...topic.matchAll(/\p{Lu}[\p{Ll}\p{M}]{2,}/gu)].filter(m => !genericNames.has(m[0].toLowerCase()));
+  return (names.find(m => m.index !== 0) || names[0])?.[0] || null;
+}
+
 function nameKey(word: string) {
-  const latin = words(word).join("").replace(/[а-яёіўґ]/gu, letter => letters[letter] ?? letter)
-    .normalize("NFKD").replace(/\p{M}/gu, "").replace(/^eu(?=[^aeiouy])/, "ev").replace(/th/g, "t").replace(/c/g, "k");
+  const latin = latinName(word)
+    .replace(/^eu(?=[^aeiouy])/, "ev").replace(/th/g, "t").replace(/c/g, "k");
   const consonants = latin.replace(/[aeiouy]/g, "");
   return consonants.length >= 2 ? consonants.slice(0, 3) : latin;
 }
@@ -143,4 +159,3 @@ export function attributedSummary(claims: ReportedClaim[], entries: EvidenceEntr
     ? `${source.publisher} паведамляе: «${claim.excerpt}». Незалежнае пацвярджэнне гэтага сцвярджэння ў гэтым запуску не ўстаноўлена.`
     : `${source.publisher} сообщает: «${claim.excerpt}». Независимое подтверждение этого утверждения в данном запуске не установлено.`;
 }
-

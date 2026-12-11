@@ -185,6 +185,27 @@ Deno.test("a Telegram attribution searches the quoted words and skips other chan
   ok(queries[0].includes(quoted)); ok(!opened.includes(wrong));
 });
 
+Deno.test("a transliterated channel alias searches the event instead of the indexed page cursor", async () => {
+  const root = "https://daily.example.org/story", title = "Опубликована стенограмма переговоров Морозовой и Петрова";
+  const channel = "https://t.me/s/kovalskinews?q=" + encodeURIComponent("Морозовой"), post = "https://t.me/kovalskinews/12345";
+  const page = readPage('<article><h1>' + title + '</h1><p>Об этом сообщил корреспондент Антон Ковальски в своем Telegram-канале.</p></article>', root, { url: root });
+  const requests: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    tavily: async (_q, _w, _d, domains) => domains?.includes("t.me") ?
+      [811, 955].map(n => ({ url: "https://t.me/s/kovalskinews?before=" + n, title: "KovalskiNews" })) : [],
+    openArticle: async c => {
+      requests.push(c.url);
+      if (c.url === root) return page;
+      if (c.url === channel) return { ...metadataPage(c), listing: true as const, links: [{
+        url: post, label: title, publishedHint: "2026-12-02T14:10:00Z", evidence: title, kind: "related" as const,
+      }] };
+      return readPage('<article><h1>' + title + '</h1><p>' + title + '</p></article>', c.url, c);
+    } });
+  equal(requests.filter(url => url === channel).length, 1);
+  ok(!requests.some(url => url.includes("before="))); ok(result.entries.some(row => row.url === post));
+  ok(!result.entries.some(row => row.url === channel));
+});
+
 Deno.test("after a full pass, a publisher attribution on a discovered card is read before fresh coverage", async () => {
   const source = "https://publisher.example.org/story";
   const urls = Array.from({ length: 12 }, (_, i) => "https://desk" + i + ".example.org/story");
