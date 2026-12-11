@@ -9,6 +9,7 @@ mod networks_sync;
 mod report;
 mod sync;
 mod transcription_coverage;
+mod updates;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -706,6 +707,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::UpdateState::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_title(&format!("Monitor {}", app.package_info().version))?;
@@ -719,6 +722,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::prepare_monitor_update,
+            updates::install_monitor_update,
             get_database_stats,
             get_performance_report,
             record_ui_longtask,
