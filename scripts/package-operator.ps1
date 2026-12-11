@@ -12,7 +12,12 @@ if (Test-Path $kit) { Remove-Item $kit -Recurse -Force }
 New-Item -ItemType Directory -Force $kit | Out-Null
 Copy-Item $installers[0].FullName "$kit/Monitor_${version}_x64-setup.exe"
 Copy-Item $seed "$kit/World-Trends-23.zip"
-Copy-Item 'distribution/operator/README-ru.txt' "$kit/README-ru.txt"
+$instructions = Get-Content 'distribution/operator/README-ru.txt' -Raw
+$instructions = $instructions.Replace('0.9.59', $version)
+if ($env:SIGNED_UPDATE -eq 'true') {
+  $instructions = $instructions -replace '(?s)3\. При первом запуске.*?(?=4\. Для дальнейшей)', "3. В публичном установщике начальный архив не встроен. При необходимости импортируйте World-Trends-23.zip вручную через раздел Данные. Для обычного обновления существующего приложения это не требуется.`r`n"
+}
+$instructions | Set-Content -Encoding utf8 "$kit/README-ru.txt"
 $checksums = Get-ChildItem $kit -File | Sort-Object Name | ForEach-Object {
   "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
 }
