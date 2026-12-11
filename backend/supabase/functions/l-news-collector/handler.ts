@@ -15,25 +15,31 @@ const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{statu
 export function createCollectorHandler(rt: Runtime) {
  const db = rt.db;
 async function worker(){
- const jobs=must(await db.rpc('l_news_claim_jobs',{p_limit:1})) as Job[];const results=[];
- for(const job of jobs){try{
-  const result=job.kind==='newsdata_probe'?await probeNewsdata(rt):job.kind==='assistant2_probe'?await probeAssistant2(rt):job.kind==='probe'?await probe(rt,job):job.kind==='gdelt_probe'?await probeGdelt(rt,job):await workOne(rt,job);
-  const retryAt=result.retry_at;
-  const patch=retryAt
-   ?{state:'waiting',available_at:retryAt,attempts:job.attempts-1}
-   :{state:'done',result,error:null};
-  must(await db.from('l_news_jobs').update({...patch,lease_until:null,updated_at:new Date().toISOString()}).eq('id',job.id));
-  results.push({id:job.id,state:patch.state});
- }catch(error){
-  const message=error instanceof Error?error.message:'worker_error';
-  const retry=job.kind!=='gdelt_probe'&&job.attempts<4&&/translation_unavailable|relevance_review_unavailable|transport|timeout|search_0$|(?:search|subscription)_(?:429|50[0234])$/.test(message);
-  must(await db.from('l_news_jobs').update({state:retry?'waiting':'failed',error:message.slice(0,350),available_at:new Date(Date.now()+60000*job.attempts*job.attempts).toISOString(),lease_until:null,updated_at:new Date().toISOString()}).eq('id',job.id));
-  if(!retry&&job.kind==='article')must(await db.from('l_news_items').update({state:'failed',reason:message.slice(0,250)}).eq('id',job.payload.item_id).neq('state','ready'));
-  results.push({id:job.id,state:retry?'retry':'failed',error:message});
+ const jobs=must(await db.rpc('l_news_claim_jobs',{p_limit:1})) as (Job&{lease_until:string})[];
+ const results=[];let wake=false;
+ for(const job of jobs){
+  if(!job.lease_until)throw new Error('missing_job_lease');
+  let outcome='done',result:any=null,message:string|null=null,availableAt:string|null=null;
+  try{
+   result=job.kind==='newsdata_probe'?await probeNewsdata(rt):job.kind==='assistant2_probe'?await probeAssistant2(rt):job.kind==='probe'?await probe(rt,job):job.kind==='gdelt_probe'?await probeGdelt(rt,job):await workOne(rt,job);
+   if(result.retry_at){outcome='defer';availableAt=result.retry_at;result=null;}
+  }catch(error){
+   message=error instanceof Error?error.message:'worker_error';
+   const retry=job.kind!=='gdelt_probe'&&job.attempts<4&&/translation_unavailable|relevance_review_unavailable|transport|timeout|search_0$|(?:search|subscription)_(?:429|50[0234])$/.test(message);
+   outcome=retry?'retry':'failed';
+   availableAt=new Date(Date.now()+60000*job.attempts*job.attempts).toISOString();
+  }
+  // Finalization failures are not provider failures. Leave recovery to the
+  // lease/cron mechanism instead of overwriting a possibly committed result.
+  const finished=must(await db.rpc('l_news_finish_job',{
+   p_job:job.id,p_attempt:job.attempts,p_lease_until:job.lease_until,
+   p_outcome:outcome,p_result:result,p_error:message,p_available_at:availableAt,
+  }));
+  if(!finished?.accepted){results.push({id:job.id,state:'stale_lease'});continue;}
+  wake=wake||finished.wake===true;
+  results.push({id:job.id,state:outcome==='defer'?'waiting':outcome,...(message?{error:message}:{})});
  }
- if(job.run_id){const counts=must(await db.rpc('l_news_refresh_run',{p_run:job.run_id}));if(counts.jobs_pending===0){const run=must(await db.from('l_news_runs').select('assistant_id').eq('id',job.run_id).single());await enqueue(rt,null,run.assistant_id===3?'newsdata_probe':run.assistant_id===2?'assistant2_probe':'probe',{pages:[]},job.run_id+':quota-final');}}
- }
- if(jobs.length)must(await db.rpc('l_news_wake'));
+ if(wake)must(await db.rpc('l_news_wake'));
  return results;
 }
 
