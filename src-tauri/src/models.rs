@@ -80,6 +80,14 @@ pub struct WorldBelarusPublication {
     pub document_id: String,
     pub source: String,
     pub title: String,
+    #[serde(default)]
+    pub lead: String,
+    #[serde(default)]
+    pub original_title: String,
+    #[serde(default)]
+    pub original_lead: String,
+    #[serde(default)]
+    pub translation_status: String,
     pub url: String,
     pub published_at: Option<String>,
     pub observed_at: String,

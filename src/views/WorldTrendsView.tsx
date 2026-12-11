@@ -29,6 +29,8 @@ function BelarusMedia({ items }: { items: WorldBelarusPublication[] }) {
           <h4 className="story-title">{item.information}</h4>
           <p className="world-trend-summary"><strong>{be ? "Падстава для ўключэння" : "Основание включения"}</strong> · {item.reason}</p>
           <div className="story-related"><button onClick={() => void desktopApi.openUrl(item.url)}><span>{access[item.textStatus]}</span><b>{item.title}</b></button></div>
+          {item.translationStatus !== "translated" && <p className="muted">{be ? "Пераклад загалоўка і ліда яшчэ не пацверджаны." : "Перевод заголовка и лида ещё не подтверждён."}</p>}
+          {item.lead?.trim() ? <p className="world-trend-summary">{item.lead}</p> : item.textStatus === "headline_lead" && <p className="muted">{be ? "Лід не перададзены ў гэтым выпуску." : "Лид не передан в этом выпуске."}</p>}
         </article>;
       })}
     </div>
