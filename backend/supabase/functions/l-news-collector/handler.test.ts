@@ -259,3 +259,39 @@ Deno.test('status returns compact aggregate without reading the raw ledger; resp
  equal(data.newsdata_usage.unconfirmed,1);
  equal(data.diagnostic_usage.thenews_requests,1);
 });
+
+Deno.test('worker uses one lease-checked finalization RPC and wakes only for due work',async()=>{
+ for(const mode of ['idle','due','stale','empty','denied','db_error']){
+  const calls:string[]=[],lease='2026-12-11T10:00:00.000Z';
+  let finalized:Record<string,unknown>|undefined;
+  const db={
+   rpc(name:string,params?:Record<string,unknown>){
+    calls.push(name);
+    if(name==='l_news_verify_worker')return {data:mode!=='denied'};
+    if(name==='l_news_claim_jobs')return {data:mode==='empty'?[]:[{id:123,kind:'setup',run_id:runId,attempts:1,lease_until:lease,payload:{}}]};
+    if(name==='l_news_finish_job'){
+     finalized=params;
+     if(mode==='db_error')return {error:{message:'finalize unavailable'}};
+     return {data:{accepted:mode!=='stale',wake:mode==='due'}};
+    }
+    if(name==='l_news_wake')return {data:1};
+    throw new Error('Unexpected RPC '+name);
+   },
+   from(table:string){
+    equal(table,'l_news_runs');
+    const q={select:()=>q,eq:()=>q,single:()=>({data:{status:'cancelled'}})};
+    return q;
+   }
+  };
+  const h=createCollectorHandler({db,secret:()=>'',perigonKey:'',newscatcherKey:''});
+  const response=await h(new Request('https://example.com/l-news-collector',{method:'POST',headers:{'x-l-news-worker':'fixture'},body:'{"action":"worker"}'}));
+  const common=['l_news_verify_worker','l_news_claim_jobs','l_news_finish_job'];
+  if(mode==='denied'){equal(response.status,401);equal(calls,common.slice(0,1));continue;}
+  if(mode==='empty'){equal(response.status,200);equal(calls,common.slice(0,2));equal((await response.json()).results,[]);continue;}
+  equal(finalized,{p_job:123,p_attempt:1,p_lease_until:lease,p_outcome:'done',p_result:{cancelled:true},p_error:null,p_available_at:null});
+  if(mode==='db_error'){equal(response.status,500);equal(calls,common);continue;}
+  equal(response.status,200);
+  equal(calls,mode==='due'?[...common,'l_news_wake']:common);
+  equal((await response.json()).results,[{id:123,state:mode==='stale'?'stale_lease':'done'}]);
+ }
+});
