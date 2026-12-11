@@ -196,7 +196,7 @@ async function archived(candidate: Candidate, deadline: number, through: string 
     accessProof: { method: "archive", url: snapshot.url, capturedAt: snapshot.capturedAt, checkedAt: new Date().toISOString() } } : null;
 }
 
-export async function reserveRead(candidate: Candidate, original: Page, deadline: number, session: TraceSession, save: () => Promise<void>, through: string | null, from: string | null = null, context?: { topic: string; variants: string[] }): Promise<Page> {
+export async function reserveRead(candidate: Candidate, original: Page, deadline: number, session: TraceSession, save: () => Promise<void>, through: string | null, from: string | null = null, context?: { topic: string; variants: string[]; cited?: boolean }): Promise<Page> {
   if (original.paywalled || original.issue === "unsupported" || (original.listing && !(from && context?.topic && telegramChannelKey(candidate.url))) || original.access === "readable" || deadline - Date.now() < 3000) return original;
   if (original.access === "lead" && (original.text?.length || 0) >= 20 && !original.issue) return original;
   if (!publicArticleUrl(candidate.url)) return original;
@@ -222,7 +222,9 @@ export async function reserveRead(candidate: Candidate, original: Page, deadline
       attempt.reason = "read_unavailable"; await save(); }
   }
   if (telegramChannelKey(candidate.url)) return original;
-  if (attempts.filter(a => a.route === "archive").length < 3 && !attempts.some(a => a.route === "archive" && urlKey(a.url) === urlKey(candidate.url)) && deadline - Date.now() > 4000) {
+  // Keep one of the three lookups for an explicit source that may arrive on continuation.
+  const archiveLimit = context?.cited === false ? 2 : 3;
+  if (attempts.filter(a => a.route === "archive").length < archiveLimit && !attempts.some(a => a.route === "archive" && urlKey(a.url) === urlKey(candidate.url)) && deadline - Date.now() > 4000) {
     const attempt: AccessAttempt = { url: candidate.url, route: "archive", status: "starting" }; attempts.push(attempt); await save();
     try {
       const page = await once(session, "archive:" + urlKey(candidate.url), save, () => archived(candidate, deadline, through));

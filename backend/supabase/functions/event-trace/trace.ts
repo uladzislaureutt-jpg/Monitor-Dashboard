@@ -49,7 +49,7 @@ export function rankSearch(candidates: Candidate[], topic: string, variants: str
       // open, but never supplies the excerpt, date or evidence on the resulting card.
       try { hint += " " + decodeURIComponent(parsed.pathname.split("/").at(-1) || "").replace(/[-_]/gu, " "); } catch { /* Invalid encoding. */ }
     }
-    const relevant = matchesEvent(title, hint, topic, variants) || (usePathHint && matchesEvent(hint, title, topic, variants));
+    const relevant = matchesEvent(title, hint, topic, variants, { predecessor: usePathHint }) || (usePathHint && matchesEvent(hint, title, topic, variants));
     if ((title || row.excerpt) && !relevant) continue;
     let score = relevant && title ? 8 : 0;
     if (country && host.endsWith("." + country)) score += 2;
@@ -419,7 +419,8 @@ export async function trace(input: TraceInput,
   }
   function pageMatches(page: Page, contextual = false) {
     const roots = [...pages.values()].filter(seed => urls.some(url => (resolved.get(keyOf(url)) || keyOf(url)) === keyOf(seed.url)));
-    return matchesEvent(page.title, page.excerpt, topic, variants) || (contextual && matchesEvent(page.title, page.text || page.excerpt, topic, variants, { predecessor: true })) || (contextual && topicStems(topic).length < 2 && [...pages.values()].some(seed =>
+    const citesReadPage = page.links.some(link => link.kind === "citation" && pages.get(resolved.get(keyOf(link.url)) || keyOf(link.url))?.access === "readable");
+    return matchesEvent(page.title, page.excerpt, topic, variants) || ((contextual || citesReadPage) && matchesEvent(page.title, page.text || page.excerpt, topic, variants, { predecessor: true })) || (contextual && topicStems(topic).length < 2 && [...pages.values()].some(seed =>
       urls.some(url => (resolved.get(keyOf(url)) || keyOf(url)) === keyOf(seed.url)) &&
       matchesEvent(page.title, page.excerpt, (seed.text || seed.excerpt).slice(0, 5000), variants, { ignorePlace: true, predecessor: true }))) || roots.some(seed =>
       sharedPassage(seed, page));
@@ -541,16 +542,19 @@ export async function trace(input: TraceInput,
       const channel = telegramChannelKey(page.url);
       return channel && input.window.from && ![...discoveredPosts.values()].some(post => telegramPostKey(post.url)?.startsWith(channel + "/"));
     };
+    const cited = new Set([...pages.values()].flatMap(page => page.links
+      .filter(link => link.kind === "citation" || link.kind === "source_link").map(link => keyOf(link.url))));
+    const priority = (page: Page) => cited.has(keyOf(page.url)) ? 2 : telegramPostKey(page.url) || telegramChannelKey(page.url) ? 1 : 0;
     const candidates = [...new Map([...pages.values(), ...inspected.values()].filter(page => page.access !== "readable" && (!page.listing || needsHistory(page)) &&
-      (pages.has(keyOf(page.url)) || telegramPostKey(page.url) || telegramChannelKey(page.url) ||
+      (cited.has(keyOf(page.url)) || pages.has(keyOf(page.url)) || telegramPostKey(page.url) || telegramChannelKey(page.url) ||
         session.candidates.some(row => keyOf(row.url) === keyOf(page.url)))).map(page => [keyOf(page.url), page])).values()]
-      .sort((a, b) => Number(Boolean(telegramPostKey(b.url) || telegramChannelKey(b.url))) - Number(Boolean(telegramPostKey(a.url) || telegramChannelKey(a.url)))).slice(0, 5);
+      .sort((a, b) => priority(b) - priority(a)).slice(0, 5);
     for (const old of candidates) {
       if (deadline - Date.now() < 3500 || !parseBudget.allow()) { warnings.add("deadline"); break; }
       const cachedKey = session.pages[keyOf(old.url)] ? keyOf(old.url) :
         Object.keys(session.pages).find(key => keyOf(session.pages[key].url) === keyOf(old.url));
       if (!cachedKey) continue;
-      const page = await reader({ url: old.url }, old, deadline, session, saveJournal, input.window.through, input.window.from, { topic, variants });
+      const page = await reader({ url: old.url }, old, deadline, session, saveJournal, input.window.through, input.window.from, { topic, variants, cited: cited.has(keyOf(old.url)) });
       session.pages[cachedKey] = page;
       sourceRevision++;
       inspected.set(keyOf(old.url), page);
@@ -671,11 +675,14 @@ export async function trace(input: TraceInput,
     const normalized = query.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
     if (!unique.has(normalized)) unique.set(normalized, query);
   }
-  const generalQueries = [...unique.values()].slice(0, Math.max(0, Math.min(3, tavilyLimit - search.tavily)));
+  const earlier = earlyMarkets(pages.values(), input.window);
+  const remainingQueries = Math.max(0, tavilyLimit - search.tavily);
+  const reserveRegional = earlier && remainingQueries >= 2 ? 1 : 0;
+  const generalQueries = [...unique.values()].slice(0, Math.min(3, remainingQueries - reserveRegional));
   session.diagnostics.languages = [...new Set(international.filter(row => generalQueries.includes(row.query)).map(row => row.language))];
   const matches = await Promise.all(generalQueries.map(query => searchTavily(query)));
   coverageDone = true;
-  const earlier = earlyMarkets(pages.values(), input.window);
+  let regionalFollowup = "";
   if (earlier && deadline - Date.now() > 10000) {
     const participants = internationalNames(topic, matches.flat().map(row => [row.title, row.excerpt].filter(Boolean).join(". ")));
     if (participants.length) {
@@ -692,7 +699,26 @@ export async function trace(input: TraceInput,
       if (regional.some(group => group.failures)) warnings.add("bright_unavailable");
       variants = [...new Set([...variants, names])];
       await open(rankSearch(interleave(regional.map(group => group.hits)), topic, variants, null, true), 3);
+      // A dated source may describe translations published on its own day.
+      // Search for that coverage in the full operator window using a source we actually read.
+      if (reserveRegional) {
+        for (const [index, group] of regional.entries()) {
+          const document = group.hits.map(hit => candidateUrl(hit.url))
+            .map(url => url ? pages.get(resolved.get(keyOf(url)) || keyOf(url)) : undefined)
+            .find(page => page?.access === "readable" && page.published);
+          if (!document) continue;
+          const market = earlier.markets[index];
+          regionalFollowup = [names, earlier.transcript ? market.transcript : "", '"' + new URL(document.url).hostname + '"'].filter(Boolean).join(" ");
+          const followup = await searchTavily(regionalFollowup);
+          await open(rankSearch(followup, topic, variants, market.code, true), 2);
+          break;
+        }
+      }
     }
+  }
+  const fallbackQuery = [...unique.values()][generalQueries.length];
+  if (reserveRegional && !regionalFollowup && fallbackQuery && generalQueries.length < 3) {
+    matches.push(await searchTavily(fallbackQuery));
   }
   await open(rankSearch(interleave(matches), topic, variants, country), 8);
   await checkpoint("sources", snapshot());
