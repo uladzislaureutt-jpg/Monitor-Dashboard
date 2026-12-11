@@ -74,11 +74,12 @@ export function ukrainianEdition(url:string, alternatives:{language?:string;url?
 function sameArticle(title:string,other:string):boolean {
  const a=title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[],b=other.toLowerCase();return !a.length||a.filter(t=>b.includes(t)).length>=Math.min(3,Math.ceil(a.length*.35));
 }
-export async function recoverArticle(rt:Runtime,job:Job,run:Run,c:Candidate,source:Source,sources:Source[]){
+export async function recoverArticle(rt:Runtime,job:Job,run:Run,c:Candidate,source:Source,sources:Source[]|(()=>Promise<Source[]>)){
  const startedRecovery=Date.now();
  const originalBody=c.body;let best={...c},level=contentLevel(c.body,!!c.paywall,!!c.content_truncated),strategy=c.body?'provider_content':'provider_metadata';
  const attempts:any[]=[];
  if(level==='FULL_TEXT'&&(source.country!=='UA'||publisherArticleKey(c.url)))return {candidate:best,level,strategy,attempts};
+ const catalog=typeof sources==='function'?await sources():sources;
  async function accept(html:string,url:string,route:string){
   const page=extractPage(html,url);
   if(!sameArticle(c.title,page.title))return null;
@@ -87,12 +88,12 @@ export async function recoverArticle(rt:Runtime,job:Job,run:Run,c:Candidate,sour
   if(page.body.length>best.body.length){best.body=page.body;best.paywall=page.paywall;best.content_truncated=false;strategy=route;}
   if(!best.lead&&page.lead)best.lead=page.lead;
   if(page.published&&(!best.published_at||run.assistant_id===3&&/(?:Z|[+-]\d{2}:?\d{2})$/i.test(page.published)))best.published_at=page.published;
-  if(page.canonical&&sourceFor(page.canonical,sources)?.domain===source.domain&&new URL(page.canonical).pathname.length>1)best.canonical=page.canonical;
+  if(page.canonical&&sourceFor(page.canonical,catalog)?.domain===source.domain&&new URL(page.canonical).pathname.length>1)best.canonical=page.canonical;
   level=contentLevel(best.body,!!best.paywall,!!best.content_truncated);return page;
  }
  try{const page=await fetchPage(source.domain==='fontanka.ru'?urlKey(c.url):c.url);attempts.push({route:'direct',status:page.status});
   if(page.html){const parsed=await accept(page.html,page.url,'publisher_direct');
-   if(level!=='FULL_TEXT'&&parsed?.amp&&sourceFor(parsed.amp,sources)?.domain===source.domain){const amp=await fetchPage(parsed.amp);attempts.push({route:'amp',status:amp.status});if(amp.html)await accept(amp.html,amp.url,'publisher_amp');}}
+   if(level!=='FULL_TEXT'&&parsed?.amp&&sourceFor(parsed.amp,catalog)?.domain===source.domain){const amp=await fetchPage(parsed.amp);attempts.push({route:'amp',status:amp.status});if(amp.html)await accept(amp.html,amp.url,'publisher_amp');}}
  }catch(e){attempts.push({route:'direct',error:e instanceof Error?e.message:'transport_error'});}
  // Existing extraction entitlement, ordinary HTML only. Do not spend on a paywall.
  const wsKey=rt.secret('WEBSCRAPING_API_KEY','WEBSCRAPING_AI_API_KEY');
