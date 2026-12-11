@@ -358,6 +358,55 @@ fn server_post_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(&text).map_err(|e| format!("Сервер синхронизации вернул неожиданный JSON: {e}; body={text}"))
 }
 
+fn validate_download_digest(bytes: &[u8], expected: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    if hex::encode(Sha256::digest(bytes)) != expected {
+        return Err("SERVER_SYNC_ZIP_CHECKSUM_MISMATCH".into());
+    }
+    Ok(())
+}
+
+// The previous server ignores response_format and returns JSON. Accept that
+// contract too, so server and desktop can be upgraded independently.
+fn server_download_zip(
+    client: &Client, base_url: &str, anon_key: &str, access_token: &str,
+    mut body: serde_json::Value, artifact_id: u64, run_number: i64,
+) -> Result<Vec<u8>, String> {
+    body["response_format"] = serde_json::json!("zip-v1");
+    let response = client.post(format!("{base_url}/functions/v1/monitor-sync"))
+        .header("apikey", anon_key.trim())
+        .bearer_auth(access_token.trim())
+        .json(&body).send()
+        .map_err(|e| format!("Не удалось скачать ZIP: {e}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().unwrap_or_default();
+        return Err(format!("SERVER_SYNC_{}: {}", status.as_u16(), detail.chars().take(400).collect::<String>()));
+    }
+    let is_zip = response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("application/zip")));
+    if is_zip {
+        let header = |name: &str| response.headers().get(name)
+            .and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+        if header("x-monitor-artifact-id").parse::<u64>().ok() != Some(artifact_id)
+            || header("x-monitor-run-number").parse::<i64>().ok() != Some(run_number) {
+            return Err("SERVER_SYNC_ZIP_METADATA_MISMATCH".into());
+        }
+        let digest = header("x-monitor-sha256");
+        let bytes = response.bytes().map_err(|e| e.to_string())?.to_vec();
+        validate_download_digest(&bytes, &digest)?;
+        return Ok(bytes);
+    }
+    let download: ServerDownload = response.json().map_err(|e| format!("SERVER_SYNC_INVALID_LEGACY_RESPONSE: {e}"))?;
+    if download.artifact_id != artifact_id || download.run_number != run_number {
+        return Err("SERVER_SYNC_ARTIFACT_METADATA_MISMATCH".into());
+    }
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(download.zip_base64.as_bytes())
+        .map_err(|e| format!("invalid base64 artifact: {e}"))
+}
+
 fn world_sync_cache(db_path:&Path)->Result<serde_json::Value,String>{
     let conn=db::open_database(db_path)?;
     let mut stmt=conn.prepare("SELECT d.document_uid,json_extract(mi.raw_json,'$.provenance.delivery_sha256'),CASE WHEN d.full_text_quality='FULL_TEXT' AND length(d.full_text)>0 THEN d.full_text_sha256 ELSE NULL END FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' LIMIT 10000").map_err(|e|e.to_string())?;
@@ -455,7 +504,7 @@ fn sync_server_github(
             continue;
         }
 
-        let download: ServerDownload = match server_post_json(
+        let bytes = match server_download_zip(
             &client,
             &base_url,
             anon_key,
@@ -467,30 +516,11 @@ fn sync_server_github(
                 "app_version": APP_VERSION,
                 "world_cache": if monitor_key=="world_trends" {world_sync_cache(db_path)?} else {serde_json::Value::Null},
             }),
+            artifact.id, run_number,
         ) {
             Ok(value) => value,
             Err(error) => {
                 record_artifact_error(&mut errors, db_path, monitor_key, run_number, artifact.id, error);
-                continue;
-            }
-        };
-        if download.artifact_id != artifact.id || download.run_number != run_number {
-            record_artifact_error(
-                &mut errors,
-                db_path,
-                monitor_key,
-                run_number,
-                artifact.id,
-                "server returned mismatched artifact metadata".to_string(),
-            );
-            continue;
-        }
-
-        use base64::Engine as _;
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(download.zip_base64.as_bytes()) {
-            Ok(value) => value,
-            Err(error) => {
-                record_artifact_error(&mut errors, db_path, monitor_key, run_number, artifact.id, format!("invalid base64 artifact: {error}"));
                 continue;
             }
         };
@@ -517,9 +547,7 @@ fn sync_server_github(
                 } else {
                     let result=importer::import_bundle(db_path, &temp_path);
                     if monitor_key=="world_trends" && result.as_ref().err().is_some_and(|e|e.contains("WORLD_DELTA_CACHE_MISS")) {
-                        let full:ServerDownload=server_post_json(&client,&base_url,anon_key,access_token,serde_json::json!({"action":"download","monitor_key":monitor_key,"artifact_id":artifact.id,"app_version":APP_VERSION}))?;
-                        if full.artifact_id!=artifact.id||full.run_number!=run_number {return Err("WORLD_RECOVERY_METADATA_MISMATCH".into());}
-                        let bytes=base64::engine::general_purpose::STANDARD.decode(full.zip_base64.as_bytes()).map_err(|e|e.to_string())?;
+                        let bytes=server_download_zip(&client,&base_url,anon_key,access_token,serde_json::json!({"action":"download","monitor_key":monitor_key,"artifact_id":artifact.id,"app_version":APP_VERSION}),artifact.id,run_number)?;
                         fs::write(&temp_path,bytes).map_err(|e|e.to_string())?;
                         let meta=importer::inspect_bundle(&temp_path)?;
                         if meta.monitor_key!=monitor_key||meta.run_number!=Some(run_number)||meta.dry_run==Some(true){return Err("WORLD_RECOVERY_BUNDLE_MISMATCH".into());}
@@ -575,6 +603,14 @@ fn sync_server_github(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_download_rejects_missing_or_corrupted_checksum() {
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(validate_download_digest(b"abc", expected).is_ok());
+        assert!(validate_download_digest(b"abd", expected).is_err());
+        assert!(validate_download_digest(b"abc", "").is_err());
+    }
 
     #[test]
     fn verified_artifact_skips_download_only_for_the_same_endpoint_run_and_app_version() {
