@@ -83,6 +83,18 @@ function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
+// Storage IDs are synthetic run IDs, not immutable content identities.
+async function fallbackRevision(item: any): Promise<string | null> {
+  const etag = item?.metadata?.eTag ?? item?.metadata?.etag;
+  if (!item?.id || !item?.updated_at || typeof etag !== "string" || !etag) return null;
+  return sha256Hex(new TextEncoder().encode(JSON.stringify([item.id, item.updated_at, etag, item.metadata?.size])));
+}
+async function currentFallbackRevision(bucket: any, folder: string, name: string): Promise<string | null> {
+  const { data, error } = await bucket.list(folder, { search: name, limit: 100 });
+  if (error) return null;
+  return fallbackRevision((data ?? []).find((item: any) => item.name === name));
+}
+
 // Explicit negotiation preserves the JSON contract for all installed clients.
 async function bundleResponse(payload: any, monitorKey: string, artifactId: number, run: number, name: string, bytes: Uint8Array) {
   if (payload?.response_format === "zip-v1") {
@@ -93,7 +105,9 @@ async function bundleResponse(payload: any, monitorKey: string, artifactId: numb
         ...headers,
         "Content-Type": "application/zip",
         "Cache-Control": "private, no-store",
-        "Access-Control-Expose-Headers": "X-Monitor-Artifact-Id, X-Monitor-Run-Number, X-Monitor-Sha256",
+        "Access-Control-Expose-Headers": "X-Monitor-Artifact-Id, X-Monitor-Run-Number, X-Monitor-Sha256, X-Monitor-Revision",
+        ...(typeof payload?.fallback_revision === "string" && artifactId >= FALLBACK_ID_BASE
+          ? { "X-Monitor-Revision": payload.fallback_revision } : {}),
         "X-Monitor-Artifact-Id": String(artifactId),
         "X-Monitor-Run-Number": String(run),
         "X-Monitor-Sha256": digest,
@@ -247,6 +261,7 @@ Deno.serve(async (req: Request) => {
           name: cfg.prefix + run, run_number: run,
           size_in_bytes: Number(item.metadata?.size ?? 0),
           origin: "supabase",
+          revision: await fallbackRevision(item),
         });
       }
     }
@@ -278,7 +293,14 @@ Deno.serve(async (req: Request) => {
         return json({ error: "INVALID_FALLBACK_ARTIFACT" }, 400);
       }
       const path = fallbackPath(monitorKey, cfg.prefix, run);
-      const { data, error } = await admin.storage.from(FALLBACK_BUCKET).download(path);
+      const bucket = admin.storage.from(FALLBACK_BUCKET);
+      const expected = payload?.fallback_revision;
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      if (expected != null) {
+        if (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected)) return json({ error: "INVALID_FALLBACK_REVISION" }, 400);
+        if (await currentFallbackRevision(bucket, monitorKey, name) !== expected) return json({ error: "FALLBACK_REVISION_CHANGED" }, 409);
+      }
+      const { data, error } = await bucket.download(path);
       if (error || !data) return json({ error: "FALLBACK_DOWNLOAD_FAILED" }, 502);
       const bytes = new Uint8Array(await data.arrayBuffer());
       if (bytes.byteLength > FALLBACK_MAX_BYTES) return json({ error: "ARTIFACT_TOO_LARGE" }, 413);
@@ -287,6 +309,10 @@ Deno.serve(async (req: Request) => {
         if (verified.run !== run) return json({ error: "FALLBACK_RUN_MISMATCH" }, 409);
       } catch {
         return json({ error: "FALLBACK_BUNDLE_INVALID" }, 502);
+      }
+      // Do not issue a receipt for a version that changed during download.
+      if (expected != null && await currentFallbackRevision(bucket, monitorKey, name) !== expected) {
+        return json({ error: "FALLBACK_REVISION_CHANGED" }, 409);
       }
       return bundleResponse(payload, monitorKey, artifactId, run, cfg.prefix + run, bytes);
     }
