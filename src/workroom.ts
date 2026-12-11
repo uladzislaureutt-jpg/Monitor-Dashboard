@@ -117,6 +117,7 @@ export function saveWorkroomSession(session: WorkroomSession) {
 
 export function clearWorkroomSession() {
   localStorage.removeItem(SESSION_KEY);
+  moderationRevisions.clear();
   void persistentDelete(PERSIST_SESSION_KEY);
 }
 
@@ -304,7 +305,11 @@ export async function getWorkroomProfile(config: WorkroomConfig, session: Workro
   const rows = Array.isArray(payload) ? payload as Array<Record<string, unknown>> : [];
   const row = rows[0];
   if (!row) throw new Error("PROFILE_NOT_FOUND");
-  const profile: WorkroomProfile = {
+  return { profile: profileFromRow(row, session), session: active };
+}
+
+function profileFromRow(row: Record<string, unknown>, session: WorkroomSession): WorkroomProfile {
+  return {
     id: session.userId,
     displayName: row.display_name ? String(row.display_name) : session.email,
     email: row.email ? String(row.email) : session.email,
@@ -313,7 +318,6 @@ export async function getWorkroomProfile(config: WorkroomConfig, session: Workro
     status: row.status === "suspended" ? "suspended" : "active",
     locale: row.locale === "be" ? "be" : "ru",
   };
-  return { profile, session: active };
 }
 
 export async function updateWorkroomProfileName(config: WorkroomConfig, session: WorkroomSession, displayName: string) {
@@ -468,7 +472,33 @@ function moderationExclusionFromRow(row: Record<string, unknown>): PublicationMo
   };
 }
 
+const moderationRevisions = new Map<string, { revision: string; snapshot: PublicationModerationSnapshot }>();
+
 export async function listPublicationModeration(config: WorkroomConfig, session: WorkroomSession, monitorKey = "social_economic") {
+  const key = JSON.stringify([configScope(config), session.userId, monitorKey]);
+  const previous = moderationRevisions.get(key);
+  try {
+    const { payload, session: active } = await apiRequest(config, session, "/rest/v1/rpc/monitor_moderation_snapshot", {
+      method: "POST", body: JSON.stringify({ p_room_key: config.roomKey, p_monitor_key: monitorKey, p_revision: previous?.revision ?? null }),
+    });
+    const row = payload as Record<string, unknown> | null;
+    if (!row || typeof row.revision !== "string") throw new Error("INVALID_MODERATION_SNAPSHOT");
+    if (row.unchanged === true) {
+      if (!previous || previous.revision !== row.revision) throw new Error("INVALID_MODERATION_REVISION");
+      return { snapshot: previous.snapshot, session: active };
+    }
+    if (!Array.isArray(row.flags) || !Array.isArray(row.exclusions)) throw new Error("INVALID_MODERATION_SNAPSHOT");
+    const snapshot = { flags: row.flags.map(moderationFlagFromRow), exclusions: row.exclusions.map(moderationExclusionFromRow) };
+    if (loadWorkroomSession()?.userId === active.userId) moderationRevisions.set(key, { revision: row.revision, snapshot });
+    return { snapshot, session: active };
+  } catch (error) {
+    // Only an absent RPC permits legacy fallback, not auth or transport failures.
+    if (!String(error).includes("PGRST202")) throw error;
+  }
+  return listPublicationModerationLegacy(config, session, monitorKey);
+}
+
+async function listPublicationModerationLegacy(config: WorkroomConfig, session: WorkroomSession, monitorKey: string) {
   const common = { room_key: `eq.${config.roomKey}`, monitor_key: `eq.${monitorKey}` };
   const flagParams = new URLSearchParams({
     select: "document_uid,user_id,user_name,created_at",
@@ -658,19 +688,46 @@ function monitorAccessFromRow(row: Record<string, unknown>): MonitorAccessState 
   };
 }
 
-export async function listMonitorAccess(config: WorkroomConfig, session: WorkroomSession) {
+export async function getWorkroomAccessSnapshot(config: WorkroomConfig, session: WorkroomSession) {
+  try {
+    const { payload, session: active } = await apiRequest(config, session, "/rest/v1/rpc/monitor_access_snapshot", { method: "POST", body: "{}" });
+    const data = payload as { profile?: Record<string, unknown>; globals?: Record<string, unknown>[]; personal?: Record<string, unknown>[] } | null;
+    if (!data?.profile || data.profile.id !== active.userId) throw new Error("PROFILE_NOT_FOUND");
+    if (!Array.isArray(data.globals) || !Array.isArray(data.personal)) throw new Error("INVALID_ACCESS_SNAPSHOT");
+    const profile = profileFromRow(data.profile, active);
+    return { profile, session: active, monitors: effectiveMonitorAccess(data.globals, data.personal, profile.isAdmin) };
+  } catch (error) {
+    if (!String(error).includes("PGRST202")) throw error;
+    const identity = await getWorkroomProfile(config, session);
+    if (identity.profile.status !== "active") return { ...identity, monitors: [] };
+    const access = await listMonitorAccess(config, identity.session, identity.profile);
+    return { profile: identity.profile, ...access };
+  }
+}
+
+function effectiveMonitorAccess(globals: Record<string, unknown>[], personalRows: Record<string, unknown>[], isAdmin: boolean) {
+  const personal = new Map(personalRows.map(row => [String(row.monitor_key ?? ""), Boolean(row.enabled)]));
+  return globals.map(monitorAccessFromRow).map(item => {
+    if (isAdmin) return item;
+    const allowed = personal.get(item.monitorKey) === true;
+    if (item.enabled && !allowed) return { ...item, enabled: false, maintenanceMessageRu: "Нет доступа", maintenanceMessageBe: "Няма доступу" };
+    return { ...item, enabled: item.enabled && allowed };
+  });
+}
+
+export async function listMonitorAccess(config: WorkroomConfig, session: WorkroomSession, identity?: WorkroomProfile) {
   const params = new URLSearchParams({
     select: "monitor_key,enabled,maintenance_message_ru,maintenance_message_be",
     order: "monitor_key.asc",
   });
   const globalResult = await apiRequest(config, session, `/rest/v1/monitor_access?${params.toString()}`);
   const profileParams = new URLSearchParams({ select: "is_admin", id: `eq.${session.userId}`, limit: "1" });
-  const profileResult = await apiRequest(config, globalResult.session, `/rest/v1/monitor_profiles?${profileParams.toString()}`);
-  const profileRows = Array.isArray(profileResult.payload) ? profileResult.payload as Array<Record<string, unknown>> : [];
-  const isAdmin = Boolean(profileRows[0]?.is_admin);
+  const profileResult = identity?.id === session.userId ? null : await apiRequest(config, globalResult.session, `/rest/v1/monitor_profiles?${profileParams.toString()}`);
+  const profileRows = Array.isArray(profileResult?.payload) ? profileResult.payload as Array<Record<string, unknown>> : [];
+  const isAdmin = profileResult ? Boolean(profileRows[0]?.is_admin) : identity!.isAdmin;
 
   let personal = new Map<string, boolean>();
-  let active = profileResult.session;
+  let active = profileResult?.session ?? globalResult.session;
   if (!isAdmin) {
     const personalParams = new URLSearchParams({
       select: "monitor_key,enabled",

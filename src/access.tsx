@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "./i18n";
 import { createPresenceTracker, isPresenceInteraction } from "./presenceTracker";
 import type { MonitorAccessState, WorkroomProfile, WorkroomSession } from "./types";
@@ -7,6 +7,7 @@ import {
   clearAccessRequest,
   clearWorkroomSession,
   completeMonitorRegistration,
+  getWorkroomAccessSnapshot,
   getWorkroomProfile,
   hydrateWorkroomPersistence,
   listMonitorAccess,
@@ -49,26 +50,34 @@ export function MonitorAccessProvider({ children }: { children: ReactNode }) {
   const [monitors, setMonitors] = useState<MonitorAccessState[]>([]);
   const [loading, setLoading] = useState(true);
 
-  async function refreshAccess(activeSession = session) {
+  const refreshInFlight = useRef<{ userId: string; task: Promise<void> } | null>(null);
+
+  async function refreshAccess(activeSession = loadWorkroomSession()) {
     if (!activeSession) return;
-    try {
-      const config = loadWorkroomConfig();
-      const identity = await getWorkroomProfile(config, activeSession);
-      setSession(identity.session);
-      saveWorkroomSession(identity.session);
-      setProfile(identity.profile);
-      if (identity.profile.locale !== locale) setLocale(identity.profile.locale);
-      if (identity.profile.status !== "active") return;
-      const access = await listMonitorAccess(config, identity.session);
-      setSession(access.session);
-      saveWorkroomSession(access.session);
-      setMonitors(access.monitors);
-    } catch {
-      clearWorkroomSession();
-      setSession(null);
-      setProfile(null);
-      setMonitors([]);
-    }
+    if (refreshInFlight.current?.userId === activeSession.userId) return refreshInFlight.current.task;
+    const userId = activeSession.userId;
+    const task = (async () => {
+      try {
+        const config = loadWorkroomConfig();
+        const identity = await getWorkroomAccessSnapshot(config, activeSession);
+        if (loadWorkroomSession()?.userId !== userId) return;
+        setSession(identity.session);
+        saveWorkroomSession(identity.session);
+        setProfile(identity.profile);
+        if (identity.profile.locale !== locale) setLocale(identity.profile.locale);
+        setMonitors(identity.profile.status === "active" ? identity.monitors : []);
+      } catch {
+        const current = loadWorkroomSession();
+        if (current && current.userId !== userId) return;
+        clearWorkroomSession();
+        setSession(null);
+        setProfile(null);
+        setMonitors([]);
+      }
+    })();
+    refreshInFlight.current = { userId, task };
+    try { await task; }
+    finally { if (refreshInFlight.current?.task === task) refreshInFlight.current = null; }
   }
 
   useEffect(() => {
@@ -79,20 +88,13 @@ export function MonitorAccessProvider({ children }: { children: ReactNode }) {
       setSession(restored);
       try {
         const config = loadWorkroomConfig();
-        const identity = await getWorkroomProfile(config, restored);
+        const identity = await getWorkroomAccessSnapshot(config, restored);
         if (cancelled) return;
         setSession(identity.session);
         saveWorkroomSession(identity.session);
         setProfile(identity.profile);
         if (identity.profile.locale !== locale) setLocale(identity.profile.locale);
-        if (identity.profile.status === "active") {
-          const access = await listMonitorAccess(config, identity.session);
-          if (!cancelled) {
-            setSession(access.session);
-            saveWorkroomSession(access.session);
-            setMonitors(access.monitors);
-          }
-        }
+        setMonitors(identity.profile.status === "active" ? identity.monitors : []);
       } catch {
         clearWorkroomSession();
         if (!cancelled) { setSession(null); setProfile(null); setMonitors([]); }
@@ -105,7 +107,7 @@ export function MonitorAccessProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!session) return;
-    const timer = window.setInterval(() => { void refreshAccess(session); }, 30_000);
+    const timer = window.setInterval(() => { void refreshAccess(); }, 30_000);
     return () => window.clearInterval(timer);
   }, [session?.userId]);
   useEffect(() => {
@@ -177,7 +179,7 @@ export function MonitorAccessProvider({ children }: { children: ReactNode }) {
   const value: AccessContextValue = {
     profile, session, monitors,
     canOpenModule: (key) => profile.isAdmin || monitors.some((item) => item.monitorKey === key && item.enabled),
-    refreshAccess: () => refreshAccess(session), setPreferredLocale, logout,
+    refreshAccess: () => refreshAccess(), setPreferredLocale, logout,
   };
   return <AccessContext.Provider value={value}>{children}</AccessContext.Provider>;
 }
@@ -244,7 +246,7 @@ function AccessScreen({ onAuthenticated }: { onAuthenticated: (session: Workroom
         setError(be ? "Доступ прыпынены адміністратарам." : "Доступ приостановлен администратором.");
         return;
       }
-      const access = await listMonitorAccess(config, identity.session);
+      const access = await listMonitorAccess(config, identity.session, identity.profile);
       saveWorkroomSession(access.session);
       onAuthenticated(access.session, identity.profile, access.monitors);
     } catch (reason) { setError(String(reason)); }
@@ -285,7 +287,7 @@ function AccessScreen({ onAuthenticated }: { onAuthenticated: (session: Workroom
       setRequestState(null); setRequestStatus(null);
       const next = await signInWorkroom(config, requestState.email, password);
       const identity = await getWorkroomProfile(config, next);
-      const access = await listMonitorAccess(config, identity.session);
+      const access = await listMonitorAccess(config, identity.session, identity.profile);
       saveWorkroomSession(access.session);
       onAuthenticated(access.session, identity.profile, access.monitors);
     } catch (reason) { setError(String(reason)); }
@@ -329,7 +331,7 @@ function AccessScreen({ onAuthenticated }: { onAuthenticated: (session: Workroom
         setError(be ? "Доступ прыпынены адміністратарам." : "Доступ приостановлен администратором.");
         return;
       }
-      const access = await listMonitorAccess(config, identity.session);
+      const access = await listMonitorAccess(config, identity.session, identity.profile);
       saveWorkroomSession(access.session);
       setMessage("");
       onAuthenticated(access.session, identity.profile, access.monitors);

@@ -116,9 +116,11 @@ export function WorkroomDrawer({open,onClose,onUnreadChange}:{open:boolean;onClo
  useEffect(() => {
   if (!userId || !isConfigured(config)) return;
   void refresh(true);
-  const interval = window.setInterval(() => void refresh(true), 20_000);
+  // Preserve active chat latency; reduce background badge-only polling.
+  // Focus/open changes already restart this effect and refresh immediately.
+  const interval = window.setInterval(() => void refresh(true), open && focused ? 20_000 : focused ? 30_000 : 60_000);
   return () => { window.clearInterval(interval); request.current?.abort(); request.current = null; };
- }, [config, userId, refresh]);
+ }, [config, userId, refresh, open, focused]);
 
  useEffect(()=>{if(!isConfigured(config)||!session||profile?.id===session.userId)return;getWorkroomProfile(config,session).then(({profile:next,session:active})=>{setProfile(next);setProfileName(next.displayName);setEditingName(!next.nameConfirmed);setSession(active);saveWorkroomSession(active)}).catch(()=>undefined)},[config,session,profile?.id]);
  const sorted=useMemo(()=>[...messages].sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.createdAt.localeCompare(a.createdAt)),[messages]);

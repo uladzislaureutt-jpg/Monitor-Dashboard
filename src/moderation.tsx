@@ -1,15 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { desktopApi } from "./api";
+import { useMonitorAccess } from "./access";
 import type { PublicationModerationFlag, PublicationModerationSnapshot, PublicationSummary, WorkroomProfile } from "./types";
 import {
   clearPublicationFlags,
   excludePublication,
   flagPublication,
-  getWorkroomProfile,
   listPublicationModeration,
   loadWorkroomConfig,
   loadWorkroomSession,
-  saveWorkroomSession,
   unflagPublication,
 } from "./workroom";
 
@@ -60,41 +59,53 @@ export function ModerationProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("monitor:changed", changed);
   }, []);
   const [snapshot, setSnapshot] = useState<PublicationModerationSnapshot>(loadCached);
-  const [profile, setProfile] = useState<WorkroomProfile | null>(null);
+  const { profile } = useMonitorAccess();
+  const applied = useRef<{ monitorKey: string; userId: string; snapshot: PublicationModerationSnapshot } | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
   const [ready, setReady] = useState(false);
   const [busyDocumentUid, setBusyDocumentUid] = useState<string | null>(null);
   const snapshotRef = useRef(snapshot);
   useEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
 
   const refresh = useCallback(async (announce = false) => {
-    const config = loadWorkroomConfig();
-    const session = loadWorkroomSession();
-    if (!config.url.trim() || !config.anonKey.trim() || !session) {
-      setProfile(null);
-      setReady(false);
-      return;
+    // Serialize periodic and explicit refreshes; an action must get a fresh
+    // snapshot after any older in-flight read, never reuse that older result.
+    if (inFlight.current) {
+      if (!announce) return;
+      await inFlight.current;
     }
-    try {
-      const identity = await getWorkroomProfile(config, session);
-      setProfile(identity.profile);
-      saveWorkroomSession(identity.session);
-      const result = await listPublicationModeration(config, identity.session, monitorKey);
-      saveWorkroomSession(result.session);
-      if (desktopApi.activeMonitorKey() !== monitorKey) return;
-      await desktopApi.replaceModerationSnapshotFor(monitorKey, result.snapshot);
-      if (desktopApi.activeMonitorKey() !== monitorKey) return;
-      const changed = !sameSnapshot(snapshotRef.current, result.snapshot);
-      setSnapshot(result.snapshot);
-      saveCached(result.snapshot, monitorKey);
-      setReady(true);
-      if (changed || announce) window.dispatchEvent(new Event("monitor:moderation-changed"));
-    } catch {
-      setReady(false);
-    }
+    if (inFlight.current) return;
+    const task = (async () => {
+      const config = loadWorkroomConfig();
+      const session = loadWorkroomSession();
+      if (!config.url.trim() || !config.anonKey.trim() || !session) { setReady(false); return; }
+      const current = () => desktopApi.activeMonitorKey() === monitorKey &&
+        loadWorkroomSession()?.userId === session.userId;
+      try {
+        const result = await listPublicationModeration(config, session, monitorKey);
+        if (!current()) return;
+        const previous = applied.current;
+        if (!previous || previous.monitorKey !== monitorKey || previous.userId !== session.userId || !sameSnapshot(previous.snapshot, result.snapshot)) {
+          await desktopApi.replaceModerationSnapshotFor(monitorKey, result.snapshot);
+          if (!current()) return;
+          applied.current = { monitorKey, userId: session.userId, snapshot: result.snapshot };
+        }
+        const changed = !sameSnapshot(snapshotRef.current, result.snapshot);
+        snapshotRef.current = result.snapshot;
+        if (changed) { setSnapshot(result.snapshot); saveCached(result.snapshot, monitorKey); }
+        setReady(true);
+        if (changed || announce) window.dispatchEvent(new Event("monitor:moderation-changed"));
+      } catch {
+        if (current()) setReady(false);
+      }
+    })();
+    inFlight.current = task;
+    try { await task; }
+    finally { if (inFlight.current === task) inFlight.current = null; }
   }, [monitorKey]);
 
   useEffect(() => {
-    refresh(false);
+    void refresh(true);
     const interval = window.setInterval(() => refresh(false), 30_000);
     const onAuth = () => refresh(true);
     window.addEventListener("monitor:workroom-session-changed", onAuth);
