@@ -1,6 +1,6 @@
 import { downloadHtml } from "./transport.ts";
 import { load } from "npm:cheerio@1.0.0-rc.12";
-import { isPublicationUrl, type Window, plain, publicArticleUrl, publicationDate, readPage, type Candidate, type Page } from "./core.ts";
+import { keywordHosts, isPublicationUrl, type Window, plain, publicArticleUrl, publicationDate, readPage, type Candidate, type Page } from "./core.ts";
 
 export function platformFeed(articleUrl: string) {
   const article = new URL(articleUrl);
@@ -65,10 +65,6 @@ export function readPublisherFeed(xml: string, feedUrl: string, candidate: Candi
 
 // These publishers expose a public keyword RSS index. A result is a discovery
 // hint only. Neither the feed text nor its timestamp substitutes for the article.
-const keywordHosts = new Map([
-  ["pl", "wolnemedia.net"], ["fr", "www.les-crises.fr"], ["de", "www.nachdenkseiten.de"],
-]);
-
 export async function publisherSearch(markets: string[], names: string, domesticDay: string | null,
     window: Window, relevant: (title: string) => boolean, deadline: number,
     read = async (url: URL, feed: boolean) => {

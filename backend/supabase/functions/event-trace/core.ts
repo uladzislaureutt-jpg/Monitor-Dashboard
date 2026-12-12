@@ -206,12 +206,18 @@ function articleSchema(data: unknown, depth = 0): Record<string, unknown> | null
 const dossier = /(?:dossier|^voir les \d+ publications|all (?:stories|articles|publications)|thematic|related (?:stories|articles)|więcej na temat|все материалы по теме|тематическ[а-я]+ досье)/iu;
 const gated = /(?:subscriber(?:s only| content)|sign in to (?:continue|read)|subscribe to (?:continue|read)|доступно по подписке|dostęp dla subskrybentów|réservé aux abonnés|für abonnenten)/iu;
 
+export const keywordHosts = new Map([
+  ["pl", "wolnemedia.net"], ["fr", "www.les-crises.fr"], ["de", "www.nachdenkseiten.de"],
+]);
+
 function classifications(value: string): Pick<Page, "country" | "originKind"> {
   const host = new URL(value).hostname.replace(/^www\./, "");
   const post = telegramPostKey(value);
   const channel = post?.split("/")[0];
   const officialChannels: Record<string, string> = { vitebsk_gai: "BY", mchs112by: "BY", kbgsras: "RU" };
   if (channel && officialChannels[channel]) return { country: officialChannels[channel], originKind: "official" };
+  const registered = [...keywordHosts].find(([, domain]) => domain.replace(/^www\./, "") === host);
+  if (registered) return { country: registered[0].toUpperCase(), originKind: "media" };
   const suffix = host.split(".").at(-1)?.toUpperCase();
   const country = suffix && /^(BY|RU|PL|UA|FR|DE|GB|UK|IT|ES|US|CA|LT|LV|EE|CZ|SE|NO|FI|NL|BE|SK|HU|MD|KZ|KG|AT|CH|PT)$/.test(suffix)
     ? suffix === "UK" ? "GB" : suffix : undefined;

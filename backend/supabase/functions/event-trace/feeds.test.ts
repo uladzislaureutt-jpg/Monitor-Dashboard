@@ -118,3 +118,13 @@ Deno.test("HTTP archive entities support split gzip and limit decoded bytes", as
   try { await reply("x".repeat(610000), ""); } catch { failed = true; }
   ok(failed);
 });
+
+Deno.test("registered outlets retain geography on generic domains without matching a lookalike", async () => {
+  const { readPage } = await import("./core.ts");
+  const country = (host: string) => {
+    const url = "https://" + host + "/story";
+    return readPage("<article><h1>Port opens</h1></article>", url, { url }).country;
+  };
+  equal(country("wolnemedia.net"), "PL");
+  equal(country("otherwolnemedia.net"), undefined);
+});
