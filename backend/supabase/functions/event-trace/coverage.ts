@@ -15,7 +15,7 @@ const markets = [
   { code: "us", adjective: /^(?:американск|амерыканск|american)/iu, transcript: "conversation transcript" },
 ] as const;
 
-export function earlyMarkets(pages: Iterable<Page>, window: Window) {
+export function earlyMarkets(pages: Iterable<Page>, window: Window, includeSameDay = false) {
   if (!window.from || !window.through) return null;
   for (const page of pages) {
     if (page.access === "metadata" || !page.published) continue;
@@ -23,7 +23,7 @@ export function earlyMarkets(pages: Iterable<Page>, window: Window) {
     const day = page.published.length === 10 ? page.published :
       new Date(Date.parse(page.published) + 3 * 3600000).toISOString().slice(0, 10);
     const priorDay = new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10);
-    if (priorDay < window.from) continue;
+    if (priorDay < window.from && !includeSameDay) continue;
     const selected = new Set<typeof markets[number]>();
     for (const mention of text.matchAll(/(?:сайт[а-яёіў]*|издани[а-яё]*|выданн[а-яёіў]*|газет[а-яёіў]*|редакци[а-яё]*|СМИ|СМІ|media\b|outlets?\b|newspapers?\b|websites?\b)/giu)) {
       const prefix = text.slice(Math.max(0, mention.index - 110), mention.index);
@@ -35,7 +35,7 @@ export function earlyMarkets(pages: Iterable<Page>, window: Window) {
         selected.add(market);
       }
     }
-    if (selected.size) return { markets: [...selected].slice(0, 2), dates: { from: window.from, through: priorDay < window.through ? priorDay : window.through },
+    if (selected.size) return { day, markets: [...selected].slice(0, 2), dates: { from: window.from, through: priorDay < window.through ? priorDay : window.through },
       transcript: /стенограмм|стэнаграм|расшифровк.{0,25}(?:бесед|разговор)|transcript/iu.test(page.title + " " + text) };
   }
   return null;

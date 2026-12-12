@@ -1,5 +1,6 @@
+import { downloadHtml } from "./transport.ts";
 import { load } from "npm:cheerio@1.0.0-rc.12";
-import { plain, publicArticleUrl, publicationDate, readPage, type Candidate, type Page } from "./core.ts";
+import { keywordHosts, isPublicationUrl, type Window, plain, publicArticleUrl, publicationDate, readPage, type Candidate, type Page } from "./core.ts";
 
 export function platformFeed(articleUrl: string) {
   const article = new URL(articleUrl);
@@ -60,4 +61,42 @@ export function readPublisherFeed(xml: string, feedUrl: string, candidate: Candi
     published, updated, publicationEvidence: published ? "RSS/Atom издателя" : undefined,
     updateEvidence: updated ? "RSS/Atom издателя" : undefined,
     extraction: "feed", feedUrl, access: !content.length && page.access === "readable" ? "lead" : page.access };
+}
+
+// These publishers expose a public keyword RSS index. A result is a discovery
+// hint only. Neither the feed text nor its timestamp substitutes for the article.
+export async function publisherSearch(markets: string[], names: string, domesticDay: string | null,
+    window: Window, relevant: (title: string) => boolean, deadline: number,
+    read = async (url: URL, feed: boolean) => {
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(6200, deadline - Date.now() - 3000)));
+      const reply = await downloadHtml(url, signal, { phase: "dns" }, feed ? "feed" : "html");
+      return reply?.status === 200 ? reply.html : "";
+    }): Promise<string[]> {
+  const indexes = [...new Set(markets)].slice(0, 2).flatMap(code => {
+    const host = keywordHosts.get(code);
+    return host ? [{ url: new URL("https://" + host + "/?" + new URLSearchParams({ s: names, feed: "rss2" })), feed: true }] : [];
+  });
+  if (domesticDay && /^\d{4}-\d\d-\d\d$/.test(domesticDay)) {
+    indexes.push({ url: new URL("https://www.kommersant.ru/archive/news/day/" + domesticDay), feed: false });
+  }
+  const results = await Promise.all(indexes.map(async ({ url, feed }) => {
+    try {
+      const body = (await read(url, feed)).slice(0, 600000);
+      if (!body) return [];
+      const $ = feed ? load(body, { xmlMode: true }) : load((body.match(/<article\s[^>]{1,4096}>/gi) || []).join("</article>"));
+      for (const node of $(feed ? "item" : "article[data-article-url]").toArray().slice(0, 400)) {
+        const row = $(node);
+        if (feed) {
+          const date = feedDate(row.find("pubDate").first().text());
+          if (!date) continue;
+          const day = new Date(Date.parse(date) + 10800000).toISOString().slice(0, 10);
+          if ((window.from && day < window.from) || (window.through && day > window.through)) continue;
+        } else if (!relevant(plain(row.attr("data-article-title"), 400))) continue;
+        const link = itemUrl(feed ? row.find("link").first().text().trim() : row.attr("data-article-url") || "", url.href);
+        if (link && new URL(link).origin === url.origin && isPublicationUrl(link)) return [link];
+      }
+    } catch { /* One unavailable publisher must not discard the others. */ }
+    return [];
+  }));
+  return [...new Set(results.flat())];
 }

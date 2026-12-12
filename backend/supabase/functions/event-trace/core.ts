@@ -206,12 +206,18 @@ function articleSchema(data: unknown, depth = 0): Record<string, unknown> | null
 const dossier = /(?:dossier|^voir les \d+ publications|all (?:stories|articles|publications)|thematic|related (?:stories|articles)|więcej na temat|все материалы по теме|тематическ[а-я]+ досье)/iu;
 const gated = /(?:subscriber(?:s only| content)|sign in to (?:continue|read)|subscribe to (?:continue|read)|доступно по подписке|dostęp dla subskrybentów|réservé aux abonnés|für abonnenten)/iu;
 
+export const keywordHosts = new Map([
+  ["pl", "wolnemedia.net"], ["fr", "www.les-crises.fr"], ["de", "www.nachdenkseiten.de"],
+]);
+
 function classifications(value: string): Pick<Page, "country" | "originKind"> {
   const host = new URL(value).hostname.replace(/^www\./, "");
   const post = telegramPostKey(value);
   const channel = post?.split("/")[0];
   const officialChannels: Record<string, string> = { vitebsk_gai: "BY", mchs112by: "BY", kbgsras: "RU" };
   if (channel && officialChannels[channel]) return { country: officialChannels[channel], originKind: "official" };
+  const registered = [...keywordHosts].find(([, domain]) => domain.replace(/^www\./, "") === host);
+  if (registered) return { country: registered[0].toUpperCase(), originKind: "media" };
   const suffix = host.split(".").at(-1)?.toUpperCase();
   const country = suffix && /^(BY|RU|PL|UA|FR|DE|GB|UK|IT|ES|US|CA|LT|LV|EE|CZ|SE|NO|FI|NL|BE|SK|HU|MD|KZ|KG|AT|CH|PT)$/.test(suffix)
     ? suffix === "UK" ? "GB" : suffix : undefined;
@@ -354,12 +360,12 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
       .slice(0, 100).map((_, node) => plain($(node).text(), 180)).get()
       .map((text) => /^пятница,|^понедельник,|^вторник,|^среда,|^четверг,|^суббота,|^воскресенье,/iu.test(text)
         ? numericByline(text, host) : null).find(Boolean) : null);
-  const metaPublished = [schema?.datePublished, meta("article:published_time"), meta("datePublished"),
+  const metaPublished = [schema?.datePublished, meta("article:published_time"), meta("og:article:published_time"), meta("datePublished"),
     body.find('time[itemprop="datePublished"]').first().attr("datetime")].map(publicationDate).find(Boolean);
   const visiblePublished = byline || dateLabels.map((text) => visibleDate(text, "published")).find(Boolean);
   const published = visiblePublished && visiblePublished.length > 10 ? visiblePublished : metaPublished ?? visiblePublished ?? null;
   const publishedFrom = published ? published === visiblePublished ? "Подпись в статье" : "Метаданные статьи" : undefined;
-  const metaUpdated = [schema?.dateModified, meta("article:modified_time"), meta("dateModified"),
+  const metaUpdated = [schema?.dateModified, meta("article:modified_time"), meta("og:article:modified_time"), meta("dateModified"),
     body.find('time[itemprop="dateModified"]').first().attr("datetime")].map(publicationDate).find(Boolean);
   const updated = metaUpdated ?? dateLabels.map((text) => visibleDate(text, "updated")).find(Boolean) ?? null;
   const paragraphs = body.find("h2,h3,h4,h5,p").slice(0, 120).map((_, element) => plain($(element).text(), 2400)).get();
