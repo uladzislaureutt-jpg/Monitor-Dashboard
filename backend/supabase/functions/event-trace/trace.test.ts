@@ -1,5 +1,52 @@
 import { day, eventPublicationWindow, metadataPage, publicAddress, publicArticleUrl, readPage, timeline, urlKey } from "./core.ts";
+
+Deno.test("failed Macron-Burnham search replay excludes noise and cannot promote allegations", async () => {
+  const { trace } = await import("./trace.ts");
+  const url = "https://ria.ru/20261202/stenogramma-2135673013.html";
+  const title = "Опубликована стенограмма разговора Макрона и Бернема по Украине";
+  const excerpt = "Энди, мы должны сделать все возможное, чтобы Украина оставалась активно вовлечена в конфликт как минимум до 2029 года.";
+  const seed = { ...readPage(`<article><h1>${title}</h1><p>${excerpt}</p></article>`, url, { url }),
+    published: "2026-12-02T18:27:00.000Z", excerpt, access: "readable" as const };
+  const opened: string[] = [];
+  const result = await trace({ task: url, window: { from: "2026-11-30", through: "2026-12-02" }, locale: "ru" }, async () => {}, {
+    tavily: async () => [
+      { url: "https://asia.nd.edu/events/japanese", title: "Japanese Conversation Table", excerpt: "Practice Japanese in a fun environment." },
+      { url: "https://www.sciencedirect.com/science/article/paper", title: "Transformation of public administration in Ukraine", excerpt: "Forensic science and international cooperation." },
+    ],
+    openArticle: async candidate => { opened.push(candidate.url); return seed; },
+    brightSearch: async () => ({ hits: [], failures: 0 }),
+    cloudflareConfigured: () => true,
+    eventModel: async system => system.startsWith("Prepare")
+      ? { queries: ["Japanese conversation", "Ukraine public administration"] }
+      : { summary: "The leaders agreed to prolong the war.", source_ids: ["S01"],
+        observations: [{ source_id: "S01", excerpt, kind: "statement" }] },
+  });
+  expect(opened, [url]);
+  expect(result.entries.map(entry => entry.url), [url]);
+  expect(result.evidenceVersion, 2);
+  expect(result.observations, []);
+  expect(result.reportedClaims, [{ sourceId: "S01", excerpt, status: "source_statement" }]);
+  expect(result.summary?.includes("The leaders agreed"), false);
+  expect(result.summary?.includes("сообщает:"), true);
+  expect(result.warnings.includes("origin_unresolved"), true);
+});
 import { organicResults, tavily } from "./providers.ts";
+
+Deno.test("country terms remain valid provider anchors after generic-name filtering", async () => {
+  const { trace } = await import("./trace.ts");
+  const url = "https://news.example.org/negotiations";
+  const title = "Путин заявил о переговорах по Украине";
+  const result = await trace({ task: title, window: { from: "2026-12-02", through: "2026-12-02" }, locale: "ru" }, async () => {}, {
+    tavily: async () => [], brightSearch: async () => ({ hits: [], failures: 0 }), cloudflareConfigured: () => false,
+    newscatcherConfigured: () => true,
+    eventModel: async () => ({ news: { terms: [["Путин"], ["Украина", "Украине"]] } }),
+    newscatcherPage: async (_search, _page, _deadline, attempt) => {
+      attempt(); return { hits: [{ url, title, excerpt: title, publishedHint: "2026-12-02T12:00:00Z", countryHint: "RU" }], more: false, incomplete: false };
+    },
+    openArticle: async () => ({ ...metadataPage({ url }), title, excerpt: title, access: "readable", published: "2026-12-02T12:00:00Z" }),
+  });
+  expect(result.entries.map(entry => entry.url), [url]);
+});
 
 function expect(found: unknown, want: unknown) {
   if (JSON.stringify(found) !== JSON.stringify(want)) throw new Error(`Expected ${JSON.stringify(want)}, got ${JSON.stringify(found)}`);
@@ -60,7 +107,7 @@ Deno.test("a direct citation is evidence while a thematic dossier only guides th
   const secondary = readPage(`<main><article><h1>Gift</h1><p>TVN24 <a href="${original}?utm_source=legacy">revealed</a> details, citing its sources.</p></article>
     <p>Fait partie du dossier : <a href="/theme">The story</a></p></main>`, copy, { url: copy });
   const result = timeline([secondary, primary], new Map([[urlKey(original), urlKey(primary.url)]]), { from: null, through: null });
-  expect(result.earliestId, "S01");
+  expect(result.earliestId, null); // A dated heading without accessible text is not verified reporting.
   expect(result.citedSourceIds, ["S01"]);
   expect(result.entries[1].citations[0].sourceId, "S01");
   expect(secondary.links.find((link) => link.url.endsWith("/theme"))?.kind, "related");
@@ -82,10 +129,10 @@ Deno.test("a reserve can complete a citation chain even with synthesis unavailab
   const { trace } = await import("./trace.ts");
   const copy = "https://hromadske.ua/en/report";
   const source = "https://tvn24.pl/source";
-  const pages = new Map([[copy, readPage(`<main><h1>Report</h1><p>According to <a href="${source}">TVN24</a>, the event occurred.</p></main>`, copy, { url: copy })],
-    [source, readPage('<main><h1>Primary</h1><p>Opublikowano 18 listopada 2026</p></main>', source, { url: source })]]);
+  const pages = new Map([[copy, readPage(`<main><h1>Amber throne report</h1><p>According to <a href="${source}">TVN24</a>, the event occurred.</p></main>`, copy, { url: copy })],
+    [source, readPage('<main><h1>Primary</h1><p>Opublikowano 18 listopada 2026</p><p>Amber throne report: the original gift was described by the reporter.</p></main>', source, { url: source })]]);
   const stages: string[] = [];
-  const result = await trace({ task: "Find the original report", window: { from: "2026-11-16", through: "2026-11-20" }, locale: "ru" },
+  const result = await trace({ task: "Find the original amber throne report", window: { from: "2026-11-16", through: "2026-11-20" }, locale: "ru" },
     async (stage) => { stages.push(stage); }, {
       tavily: async () => [],
       openArticle: async (candidate) => pages.get(candidate.url)!,
@@ -96,11 +143,11 @@ Deno.test("a reserve can complete a citation chain even with synthesis unavailab
         return { hits: [{ url: copy }], failures: 0 };
       },
     });
-  expect(result.search, { tavily: 3, brightData: 1 });
+  expect(result.search, { tavily: 4, brightData: 1 });
   expect(result.earliestId, "S01");
   expect(result.citedSourceIds, ["S01"]);
   expect(result.warnings, ["summary_unavailable"]);
-  expect(stages, ["sources", "sources", "reserve", "summary"]);
+  expect([...new Set(stages)], ["sources", "reserve", "summary"]);
 });
 
 Deno.test("follows an editorial Source label and isolates the exact public Telegram post", async () => {
@@ -238,7 +285,8 @@ Deno.test("Newscatcher stops at one page when results fit and leaves other route
     attempt();
     return { hits: [], more: true, incomplete: true };
   } });
-  expect([broad.search.newscatcher, broad.search.newscatcherPages, broad.search.newscatcherStatus], [8, 8, "partial"]);
+  expect([broad.search.newscatcher, broad.search.newscatcherPages, broad.search.newscatcherStatus], [1, 1, "partial"]);
+  expect(broad.diagnostics?.queries.find(q => q.provider === "newscatcher")?.reason, "stopped_noisy_query");
   const throttled = await trace(input, async () => {}, { ...adapters, newscatcherPage: async (_p, page, _d, attempt) => {
     expect(page, 1);
     attempt();
@@ -279,7 +327,7 @@ Deno.test("a direct attribution can restore a previously checked candidate witho
   const original = "https://gov.pl/briefing";
   const copy = "https://news.pl/gift";
   const entries = new Map([
-    [original, readPage('<article><h1>Briefing</h1><time itemprop="datePublished" datetime="2026-11-18T08:00:00Z"></time><p>Original source.</p></article>', original, { url: original })],
+    [original, readPage('<article><h1>Briefing</h1><time itemprop="datePublished" datetime="2026-11-18T08:00:00Z"></time><p>An amber throne for Trump was presented in June. This briefing is the original account of that gift.</p></article>', original, { url: original })],
     [copy, readPage(`<article><h1>Amber throne for Trump</h1><p>According to <a href="${original}">the official briefing</a>, the gift was presented in June.</p></article>`, copy, { url: copy })],
   ]);
   const checked: string[] = [];

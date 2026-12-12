@@ -56,6 +56,7 @@ struct ParsedBundle {
     run_metrics: Value,
     full_texts: Vec<FullTextRecord>,
     entities: Vec<EntityRecord>,
+    trends: Vec<Value>,
 }
 
 pub fn import_bundle(db_path: &Path, input_path: &Path) -> Result<ImportResult, String> {
@@ -90,11 +91,28 @@ pub fn import_collector_bundle(db_path:&Path,value:Value)->Result<ImportResult,S
     if publication_values.iter().any(|record| record.pointer("/provenance/superseded_document_ids").is_some()) {
         fingerprint.update(b"publisher-alias-reconciliation-v2");
     }
-    let parsed=ParsedBundle{input_kind:"collector-json".into(),bundle_sha256:hex::encode(fingerprint.finalize()),manifest_value,manifest,publication_values,publications,source_metrics,run_metrics,full_texts,entities:Vec::new()};
+    let parsed=ParsedBundle{input_kind:"collector-json".into(),bundle_sha256:hex::encode(fingerprint.finalize()),manifest_value,manifest,publication_values,publications,source_metrics,run_metrics,full_texts,entities:Vec::new(),trends:Vec::new()};
     validate_and_ingest(db_path,Path::new("L-News-Assistant"),parsed)
 }
 
-fn validate_and_ingest(db_path:&Path,input_path:&Path,parsed:ParsedBundle)->Result<ImportResult,String>{
+fn validate_and_ingest(db_path:&Path,input_path:&Path,mut parsed:ParsedBundle)->Result<ImportResult,String>{
+
+    // The authenticated sync endpoint may omit records acknowledged by this
+    // exact local database. Rehydrate only matching cached hashes before the
+    // ordinary contract and trend membership validation.
+    if parsed.manifest.monitor.key=="world_trends" {
+        if let Some(omitted)=parsed.run_metrics.get("cached_publications").and_then(Value::as_object) {
+            if omitted.len()>10000 {return Err("WORLD_DELTA_CACHE_LIMIT".into());}
+            let conn=open_database(db_path)?;
+            for (uid,hash) in omitted {
+                let raw:Option<String>=conn.query_row("SELECT mi.raw_json FROM monitor_items mi JOIN documents d ON d.id=mi.document_id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' AND d.document_uid=?1",[uid],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                let value:Value=serde_json::from_str(&raw.ok_or("WORLD_DELTA_CACHE_MISS")?).map_err(|e|e.to_string())?;
+                if value.pointer("/provenance/delivery_sha256")!=Some(hash) {return Err("WORLD_DELTA_CACHE_MISS".into());}
+                parsed.publications.push(serde_json::from_value(value.clone()).map_err(|e|e.to_string())?);
+                parsed.publication_values.push(value);
+            }
+        }
+    }
 
     ensure_supported_contract(&parsed.manifest.dashboard_contract_version)?;
     validate_json("manifest.json", MANIFEST_SCHEMA, &parsed.manifest_value)?;
@@ -106,6 +124,12 @@ fn validate_and_ingest(db_path:&Path,input_path:&Path,parsed:ParsedBundle)->Resu
         validate_json(&format!("source_metrics.jsonl:строка {}", index + 1), SOURCE_METRICS_SCHEMA, value)?;
     }
     validate_semantic_consistency(&parsed)?;
+    if parsed.manifest.monitor.key=="world_trends" && parsed.run_metrics.get("cached_publications").and_then(Value::as_object).is_some() {
+        if let Some(hash)=parsed.run_metrics.get("full_checkpoint_sha256").and_then(Value::as_str) {
+            if hash.len()!=64 || !hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err("WORLD_DELTA_INVALID_HASH".into());}
+            parsed.bundle_sha256=hash.to_owned();
+        }
+    }
 
     let conn = open_database(db_path)?;
     ingest(&conn, input_path, parsed)
@@ -241,6 +265,13 @@ fn parse_bundle(input_bytes: Vec<u8>) -> Result<ParsedBundle, String> {
         None => Vec::new(),
     };
 
+    let trends = match manifest.files.trends.as_deref() {
+        Some(name) if manifest.monitor.key == "world_trends" => {
+            let bytes = read_zip_entry(&mut archive, name)?;
+            serde_json::from_slice::<Vec<Value>>(&bytes).map_err(|e| format!("Некорректный trends.json: {e}"))?
+        }
+        _ => Vec::new(),
+    };
     Ok(ParsedBundle {
         input_kind,
         bundle_sha256,
@@ -252,6 +283,7 @@ fn parse_bundle(input_bytes: Vec<u8>) -> Result<ParsedBundle, String> {
         run_metrics,
         full_texts,
         entities,
+        trends,
     })
 }
 
@@ -344,8 +376,42 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
             )
         });
 
+    if parsed.manifest.monitor.key=="world_trends" {
+        if let Some(status)=parsed.run_metrics.get("budget_status"){crate::db::cache_world_status(&tx,status)?;}
+    }
     if let Some((run_id, old_hash)) = existing_run(&tx, monitor_id, &external_run_key)? {
-        if old_hash == parsed.bundle_sha256 {
+        let mut needs_text_repair=false;
+        let mut needs_translation_repair=false;
+        let mut needs_history_repair=false;
+        let mut needs_lead_repair=false;
+        if parsed.manifest.monitor.key=="world_trends" {
+            if let Some(leads)=parsed.run_metrics.get("lead_translations_ru").and_then(Value::as_object){
+                for (uid,row) in leads.iter().take(10000){
+                    let current:Option<String>=tx.query_row("SELECT lt.source_sha256 FROM world_lead_translations lt JOIN documents d ON d.id=lt.document_id WHERE d.document_uid=?1",[uid],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                    if current.as_deref()!=row.get("source_sha256").and_then(Value::as_str){needs_lead_repair=true;break;}
+                }
+            }
+            if let Some(invalid)=parsed.run_metrics.get("invalidated_trend_snapshots").and_then(Value::as_array){
+                for row in invalid.iter().take(100){
+                    if let (Some(number),Some(trend))=(row.get("run_number").and_then(Value::as_i64),row.get("trend_id").and_then(Value::as_str)){
+                        let stale:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM world_trend_history WHERE trend_id=?1 AND snapshot_at IN (SELECT started_at FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4))",params![trend,monitor_id,number,run_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+                        if stale{needs_history_repair=true;break;}
+                    }
+                }
+            }
+            if let Some(translations)=parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object){
+                for original in translations.keys().take(15000){
+                    let wanted=parsed.run_metrics.get("headline_translation_revisions").and_then(|v|v.get(original)).and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).unwrap_or(1);
+                    let current:i64=tx.query_row("SELECT COALESCE((SELECT revision FROM world_headline_translations WHERE original=?1),0)",[original],|r|r.get(0)).map_err(|e|e.to_string())?;
+                    if wanted>current{needs_translation_repair=true;break;}
+                }
+            }
+            for text in &parsed.full_texts {
+                let stored:Option<String>=tx.query_row("SELECT full_text_sha256 FROM documents WHERE document_uid=?1 AND length(full_text)>0",[&text.document_id],|r|r.get(0)).optional().map_err(|e|e.to_string())?.flatten();
+                if stored.as_deref()!=text.text_sha256.as_deref(){needs_text_repair=true;break;}
+            }
+        }
+        if old_hash == parsed.bundle_sha256 && !needs_text_repair && !needs_translation_repair && !needs_history_repair && !needs_lead_repair {
             write_import_log(
                 &tx,
                 Some(run_id),
@@ -379,11 +445,44 @@ fn ingest(conn: &Connection, input_path: &Path, parsed: ParsedBundle) -> Result<
         &source_ids,
         &parsed.publications,
     )?;
+    if parsed.manifest.monitor.key == "world_trends" {
+        ingest_world_trends(&tx, run_id, &parsed, &document_ids)?;
+        if parsed.run_metrics.get("quality_revision").and_then(Value::as_i64).unwrap_or(0)>=2 {
+            if let Some(invalid)=parsed.run_metrics.get("invalidated_trend_snapshots").and_then(Value::as_array) {
+                for row in invalid.iter().take(100) {
+                    if let (Some(number),Some(trend))=(row.get("run_number").and_then(Value::as_i64),row.get("trend_id").and_then(Value::as_str)) {
+                        if trend.starts_with("wt:") {
+                            tx.execute("DELETE FROM world_trend_snapshots WHERE trend_id=?1 AND run_id IN (SELECT id FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4)",params![trend,monitor_id,number,run_id]).map_err(|e|e.to_string())?;
+                            tx.execute("DELETE FROM world_trend_history WHERE trend_id=?1 AND snapshot_at IN (SELECT started_at FROM runs WHERE monitor_id=?2 AND run_number=?3 AND id<>?4)",params![trend,monitor_id,number,run_id]).map_err(|e|e.to_string())?;
+                        }
+                    }
+                }
+            }
+            tx.execute("UPDATE documents SET preview_image_url=NULL WHERE id IN (SELECT document_id FROM monitor_items WHERE monitor_id=?1) AND (lower(preview_image_url) LIKE '%the-ap-default-image%' OR lower(preview_image_url) LIKE '%ap-default-image%' OR lower(preview_image_url) LIKE '%apnews-logo%')",params![monitor_id]).map_err(|e|e.to_string())?;
+        }
+        if let Some(translations) = parsed.run_metrics.get("headline_translations_ru").and_then(Value::as_object) {
+            let mut insert = tx.prepare("INSERT INTO world_headline_translations(original,translated,revision) VALUES(?1,?2,?3) ON CONFLICT(original) DO UPDATE SET translated=excluded.translated,revision=excluded.revision WHERE excluded.revision>=world_headline_translations.revision").map_err(|e|e.to_string())?;
+            for (original, value) in translations.iter().take(15000) {
+                if let Some(translated) = value.as_str() {
+                    if !original.trim().is_empty() && original.chars().count() <= 350 && translated.chars().count() <= 700 && translated.chars().any(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё')) {
+                        let revision=parsed.run_metrics.get("headline_translation_revisions").and_then(|v|v.get(original)).and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).unwrap_or(1);
+                        insert.execute(params![original,translated,revision]).map_err(|e|e.to_string())?;
+                    }
+                }
+            }
+        }
+    }
+    if parsed.manifest.monitor.key=="world_trends" {
+        ingest_world_leads(&tx,&parsed,&document_ids)?;
+    }
     if parsed.manifest.files.full_texts.is_some() {
         ingest_full_texts(&tx, &parsed.full_texts, &document_ids)?;
     }
     if parsed.manifest.files.entities.is_some() {
         ingest_entities(&tx, &parsed.publications, &parsed.entities, &document_ids)?;
+    }
+    if parsed.manifest.monitor.key=="world_trends" && parsed.manifest.run.dry_run!=Some(true) {
+        maintain_world_archive(&tx,&parsed,&document_ids)?;
     }
     if parsed.input_kind == "collector-json" {
         if let Some(withdrawn) = parsed.run_metrics["withdrawn_document_ids"].as_array() {
@@ -478,6 +577,172 @@ fn upsert_run(
     .map_err(|e| format!("Не удалось найти run после записи: {e}"))
 }
 
+fn ingest_world_leads(tx:&Transaction<'_>,parsed:&ParsedBundle,documents:&HashMap<String,i64>)->Result<(),String>{
+    if let Some(rows)=parsed.run_metrics.get("lead_translations_ru").and_then(Value::as_object){
+        if rows.len()>10000{return Err("WORLD_LEAD_LIMIT".into());}
+        for (uid,row) in rows {
+            let publication=parsed.publications.iter().find(|p|&p.document_id==uid).ok_or("WORLD_LEAD_DOCUMENT")?;
+            let original=str_field(row,"original").ok_or("WORLD_LEAD_ORIGINAL")?;
+            let ru=str_field(row,"translated").ok_or("WORLD_LEAD_TRANSLATED")?;
+            let hash=str_field(row,"source_sha256").ok_or("WORLD_LEAD_HASH")?;
+            let revision=row.get("revision").and_then(Value::as_i64).filter(|v|(1..=100).contains(v)).ok_or("WORLD_LEAD_REVISION")?;
+            if publication.publication.excerpt.as_deref()!=Some(original)||ru.chars().count()>5000||!ru.chars().any(|c|matches!(c,'А'..='я'|'Ё'|'ё')) {return Err("WORLD_LEAD_SOURCE_MISMATCH".into());}
+            let expected=hex::encode(Sha256::digest(format!("{}\0{}",publication.publication.title,original).as_bytes()));
+            if expected!=hash{return Err("WORLD_LEAD_HASH_MISMATCH".into());}
+            let doc=*documents.get(uid).ok_or("WORLD_LEAD_MAPPING")?;
+            tx.execute("INSERT INTO world_lead_translations(document_id,original_title,original,translated,source_sha256,revision) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(document_id) DO UPDATE SET original_title=excluded.original_title,original=excluded.original,translated=excluded.translated,source_sha256=excluded.source_sha256,revision=excluded.revision WHERE excluded.revision>=world_lead_translations.revision",params![doc,publication.publication.title,original,ru,hash,revision]).map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn maintain_world_archive(tx:&Transaction<'_>, parsed:&ParsedBundle, documents:&HashMap<String,i64>)->Result<(),String>{
+    // Seed every historical participant before deleting any raw-feed cards.
+    tx.execute_batch(r#"
+        INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at)
+        SELECT CAST(j.value AS INTEGER),MIN(r.started_at),MAX(r.started_at)
+        FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id JOIN monitors m ON m.id=r.monitor_id,
+             json_each(t.document_ids_json) j
+        WHERE m.monitor_key='world_trends' AND r.dry_run=0
+        GROUP BY CAST(j.value AS INTEGER)
+        ON CONFLICT(document_id) DO UPDATE SET
+          first_selected_at=MIN(first_selected_at,excluded.first_selected_at),
+          last_selected_at=MAX(last_selected_at,excluded.last_selected_at);
+    "#).map_err(|e|e.to_string())?;
+    if let Some(history)=parsed.run_metrics.get("published_trend_history").and_then(Value::as_array){
+        if history.len()>1500 {return Err("WORLD_HISTORY_LIMIT".into());}
+        for row in history {
+            let at=str_field(row,"at").ok_or("WORLD_HISTORY_DATE")?;
+            let valid:bool=tx.query_row("SELECT datetime(?1) IS NOT NULL AND datetime(?1)<=datetime('now','+5 minutes')",[at],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !valid{return Err("WORLD_HISTORY_DATE".into());}
+            let trend=&row["trend"];
+            let id=str_field(trend,"id").filter(|s|s.len()<=200).ok_or("WORLD_HISTORY_ID")?;
+            let members=trend.get("articles").and_then(Value::as_array).filter(|a|(3..=6).contains(&a.len())).ok_or("WORLD_HISTORY_MEMBERS")?;
+            let count=int_field(trend,"source_count").filter(|v|*v>=3&&*v<=30).ok_or("WORLD_HISTORY_COVERAGE")?;
+            let mut ids=Vec::new();let mut newsrooms=std::collections::HashSet::new();
+            for member in members {
+                let uid=format!("wt-doc:{}",str_field(member,"id").ok_or("WORLD_HISTORY_MEMBER_ID")?);
+                let source=str_field(member,"source_id").ok_or("WORLD_HISTORY_SOURCE")?;
+                if !newsrooms.insert(source){return Err("WORLD_HISTORY_DUPLICATE_SOURCE".into());}
+                let publication=parsed.publications.iter().find(|p|p.document_id==uid).ok_or("WORLD_HISTORY_MISSING_DOCUMENT")?;
+                let expected=parsed.source_metrics.iter().find(|s|str_field(s,"source_id")==Some(source)).and_then(|s|str_field(s,"source"));
+                if expected!=Some(publication.source.name.as_str())||str_field(member,"url")!=Some(publication.publication.url.as_str()) {return Err("WORLD_HISTORY_SOURCE_MISMATCH".into());}
+                let document=*documents.get(&uid).ok_or("WORLD_HISTORY_MAPPING")?;
+                ids.push(document);
+                tx.execute("INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at) VALUES(?1,?2,?2) ON CONFLICT(document_id) DO UPDATE SET first_selected_at=MIN(first_selected_at,excluded.first_selected_at),last_selected_at=MAX(last_selected_at,excluded.last_selected_at)",params![document,at]).map_err(|e|e.to_string())?;
+            }
+            if count<newsrooms.len() as i64{return Err("WORLD_HISTORY_COVERAGE".into());}
+            if let Some(coverage)=trend.get("coverage").and_then(Value::as_array){
+                let actual:std::collections::HashSet<&str>=coverage.iter().filter_map(|v|str_field(v,"source_id")).collect();
+                if actual.len()!=count as usize||!actual.is_superset(&newsrooms){return Err("WORLD_HISTORY_COVERAGE".into());}
+            }
+            tx.execute("INSERT INTO world_trend_history(trend_id,snapshot_at,title,summary,source_count,score,document_ids_json) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(trend_id,snapshot_at) DO UPDATE SET title=excluded.title,summary=excluded.summary,source_count=excluded.source_count,score=excluded.score,document_ids_json=excluded.document_ids_json",
+                params![id,at,str_field(trend,"title").ok_or("WORLD_HISTORY_TITLE")?,str_field(trend,"summary").ok_or("WORLD_HISTORY_SUMMARY")?,count,trend.get("score").and_then(Value::as_f64).unwrap_or(0.0),serde_json::to_string(&ids).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+        }
+    }
+    tx.execute_batch(r#"
+        INSERT INTO world_publication_ledger(document_uid,source_id,published_at,first_observed_at)
+        SELECT d.document_uid,d.source_id,d.published_at,d.first_seen_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL
+        ON CONFLICT(document_uid) DO UPDATE SET published_at=COALESCE(excluded.published_at,world_publication_ledger.published_at),first_observed_at=COALESCE(world_publication_ledger.first_observed_at,excluded.first_observed_at);
+    "#).map_err(|e|e.to_string())?;
+    if parsed.run_metrics.get("publication_policy").and_then(Value::as_str)==Some("published_trend_members") {
+        tx.execute("INSERT INTO app_settings(key,value) VALUES('world_trends.archive_policy.v1','selected') ON CONFLICT(key) DO UPDATE SET value='selected'",[]).map_err(|e|e.to_string())?;
+        if let Some(membership)=parsed.run_metrics.get("selected_membership").and_then(Value::as_object){
+            if membership.len()>10000{return Err("WORLD_MEMBERSHIP_LIMIT".into());}
+            for (uid,row) in membership {
+                let doc=*documents.get(uid).ok_or("WORLD_MEMBERSHIP_DOCUMENT")?;
+                let publication=parsed.publications.iter().find(|p|&p.document_id==uid).ok_or("WORLD_MEMBERSHIP_DOCUMENT")?;
+                if publication.provenance.as_ref().and_then(|p|p.get("published_trend_member")).and_then(Value::as_bool)!=Some(true){return Err("WORLD_MEMBERSHIP_PROVENANCE".into());}
+                let first=str_field(row,"first_selected_at").ok_or("WORLD_MEMBERSHIP_DATE")?;
+                let last=str_field(row,"last_selected_at").ok_or("WORLD_MEMBERSHIP_DATE")?;
+                let valid:bool=tx.query_row("SELECT datetime(?1) IS NOT NULL AND datetime(?2) IS NOT NULL AND datetime(?1)<=datetime(?2) AND datetime(?2)<=datetime('now','+5 minutes')",params![first,last],|r|r.get(0)).map_err(|e|e.to_string())?;
+                if !valid{return Err("WORLD_MEMBERSHIP_DATE".into());}
+                tx.execute("INSERT INTO world_published_documents(document_id,first_selected_at,last_selected_at) VALUES(?1,?2,?3) ON CONFLICT(document_id) DO UPDATE SET first_selected_at=MIN(first_selected_at,excluded.first_selected_at),last_selected_at=MAX(last_selected_at,excluded.last_selected_at)",params![doc,first,last]).map_err(|e|e.to_string())?;
+            }
+            tx.execute("INSERT INTO world_publication_ledger(document_uid,source_id,published_at,first_observed_at) SELECT d.document_uid,d.source_id,d.published_at,d.first_seen_at FROM documents d JOIN world_published_documents p ON p.document_id=d.id WHERE d.source_id IS NOT NULL ON CONFLICT(document_uid) DO UPDATE SET published_at=COALESCE(excluded.published_at,world_publication_ledger.published_at),first_observed_at=COALESCE(world_publication_ledger.first_observed_at,excluded.first_observed_at)",[]).map_err(|e|e.to_string())?;
+        }
+    }
+    let enabled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM app_settings WHERE key='world_trends.archive_policy.v1')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !enabled{return Ok(());}
+    // Published documents and their original texts/history have no expiry.
+    // The collector's 14-day window is only a delivery buffer on GitHub.
+    // Also protect drafts, past operator selections and manual text.
+    tx.execute_batch(r#"
+        INSERT OR IGNORE INTO world_document_pins(document_uid)
+        SELECT json_extract(j.value,'$.documentUid') FROM app_settings a,
+          json_each(CASE WHEN a.key='report.workspace.world_trends.v1' AND json_valid(a.value) THEN json_extract(a.value,'$.items') ELSE '[]' END) j
+        WHERE json_extract(j.value,'$.documentUid') IS NOT NULL;
+        INSERT OR IGNORE INTO world_document_pins(document_uid)
+        SELECT document_uid FROM moderation_flags WHERE monitor_key='world_trends'
+        UNION SELECT document_uid FROM moderation_exclusions WHERE monitor_key='world_trends'
+        UNION SELECT d.document_uid FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
+          WHERE m.monitor_key='world_trends' AND (LOWER(COALESCE(d.full_text_transport,'')) LIKE '%manual%' OR LOWER(COALESCE(d.full_text_extraction_strategy,'')) LIKE '%manual%');
+        CREATE TEMP TABLE IF NOT EXISTS world_cleanup_documents(id INTEGER PRIMARY KEY);
+        DELETE FROM world_cleanup_documents;
+        INSERT INTO world_cleanup_documents(id)
+        SELECT d.id FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id
+        LEFT JOIN world_published_documents p ON p.document_id=d.id
+        WHERE m.monitor_key='world_trends' AND p.document_id IS NULL
+          AND NOT EXISTS(SELECT 1 FROM world_document_pins pin WHERE pin.document_uid=d.document_uid);
+        DELETE FROM monitor_items WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND document_id IN (SELECT id FROM world_cleanup_documents);
+        DELETE FROM documents WHERE id IN (SELECT id FROM world_cleanup_documents) AND NOT EXISTS(SELECT 1 FROM monitor_items mi WHERE mi.document_id=documents.id);
+        DELETE FROM events WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND NOT EXISTS(SELECT 1 FROM event_items ei WHERE ei.event_id=events.id);
+        DELETE FROM world_headline_translations WHERE NOT EXISTS(SELECT 1 FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE m.monitor_key='world_trends' AND d.title=world_headline_translations.original);
+        UPDATE runs SET run_metrics_json=json_remove(run_metrics_json,'$.headline_translations_ru','$.headline_translation_revisions','$.lead_translations_ru','$.selected_membership','$.published_trend_history','$.cached_publications')
+          WHERE monitor_id=(SELECT id FROM monitors WHERE monitor_key='world_trends') AND json_valid(run_metrics_json);
+        DELETE FROM world_cleanup_documents;
+    "#).map_err(|e|format!("WORLD_ARCHIVE_CLEANUP: {e}"))?;
+    Ok(())
+}
+
+fn ingest_world_trends(
+    tx: &Transaction<'_>, run_id: i64, parsed: &ParsedBundle,
+    document_ids: &HashMap<String, i64>,
+) -> Result<(), String> {
+    use std::collections::HashSet;
+    if parsed.trends.len() > 12 { return Err("В пакете больше 12 трендов".into()); }
+    let catalog: HashSet<&str> = parsed.source_metrics.iter()
+        .filter_map(|s| str_field(s, "source_id")).collect();
+    let mut trend_ids = HashSet::new();
+    let mut used_documents = HashSet::new();
+    tx.execute("DELETE FROM world_trend_snapshots WHERE run_id=?1", params![run_id]).map_err(|e|e.to_string())?;
+    for trend in &parsed.trends {
+        let id = str_field(trend, "id").filter(|s| !s.is_empty() && s.len() <= 200).ok_or("У тренда нет идентификатора")?;
+        if !trend_ids.insert(id) { return Err("Повтор идентификатора тренда".into()); }
+        let title = str_field(trend, "title").filter(|s|!s.trim().is_empty() && s.len() <= 4000).ok_or("У тренда нет заголовка")?;
+        let summary = str_field(trend, "summary").filter(|s|s.len() <= 12000).ok_or("У тренда нет сводки")?;
+        let count = int_field(trend, "source_count").filter(|n|*n >= 3 && *n <= 30).ok_or("Тренд не подтверждён тремя редакциями")?;
+        let members = trend.get("articles").and_then(Value::as_array).filter(|a|(3..=6).contains(&a.len())).ok_or("Неверный состав тренда")?;
+        let mut ids = Vec::new();
+        let mut publishers = HashSet::new();
+        for article in members {
+            let article_id = str_field(article, "id").ok_or("У участника тренда нет идентификатора")?;
+            let source_id = str_field(article, "source_id").ok_or("У участника тренда нет редакции")?;
+            if !catalog.contains(source_id) || !publishers.insert(source_id) { return Err("Неизвестная или повторная редакция в тренде".into()); }
+            let uid = format!("wt-doc:{article_id}");
+            let publication = parsed.publications.iter().find(|p|p.document_id == uid).ok_or("Тренд ссылается на отсутствующую публикацию")?;
+            let catalog_name = parsed.source_metrics.iter().find(|s|str_field(s,"source_id")==Some(source_id)).and_then(|s|str_field(s,"source"));
+            if catalog_name != Some(publication.source.name.as_str()) || str_field(article,"url") != Some(publication.publication.url.as_str()) {
+                return Err("Редакция или URL тренда не совпадают с публикацией".into());
+            }
+            let db_id = *document_ids.get(&uid).ok_or("Публикация тренда не импортирована")?;
+            if !used_documents.insert(db_id) { return Err("Публикация включена в несколько трендов".into()); }
+            ids.push(db_id);
+        }
+        let coverage: HashSet<&str> = trend.get("coverage").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|row|str_field(row,"source_id")).collect();
+        if count < publishers.len() as i64 || (!coverage.is_empty() &&
+            (coverage.len() as i64 != count || !coverage.is_superset(&publishers) || !coverage.is_subset(&catalog))) {
+            return Err("Неверный счётчик редакций тренда".into());
+        }
+        if coverage.is_empty() && count != publishers.len() as i64 { return Err("Нет подтверждения охвата тренда".into()); }
+        tx.execute("INSERT INTO world_trend_snapshots(run_id,trend_id,title,summary,source_count,score,document_ids_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![run_id,id,title,summary,count,trend.get("score").and_then(Value::as_f64).unwrap_or(0.0),serde_json::to_string(&ids).map_err(|e|e.to_string())?])
+            .map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
 fn ingest_sources(
     tx: &Transaction<'_>,
     run_id: i64,
@@ -489,7 +754,7 @@ fn ingest_sources(
         let name = str_field(metric, "source").ok_or("source_metrics: отсутствует source")?;
         let domain = str_field(metric, "domain");
         let generated_uid = source_uid(name, domain);
-        let uid = if monitor_key=="lukashenko" {
+        let uid = if monitor_key=="lukashenko" || monitor_key=="world_trends" {
             let normalized_domain=domain.unwrap_or("").trim().to_lowercase().trim_start_matches("www.").to_string();
             if normalized_domain.is_empty(){generated_uid}else{
                 tx.query_row("SELECT source_uid FROM sources WHERE LOWER(CASE WHEN domain LIKE 'www.%' THEN substr(domain,5) ELSE domain END)=?1 ORDER BY id LIMIT 1",params![normalized_domain],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())?.unwrap_or(generated_uid)
@@ -781,7 +1046,7 @@ fn ingest_publications(
         let preserve_event=item.provenance.as_ref().and_then(|v|v.get("report")).and_then(Value::as_str)==Some("L-News-Assistant")
             && item.event.signature.is_none()
             && tx.query_row("SELECT EXISTS(SELECT 1 FROM event_items ei JOIN events e ON e.id=ei.event_id WHERE ei.monitor_item_id=?1 AND e.event_signature IS NOT NULL)",params![monitor_item_db_id],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?!=0;
-        if item.provenance.as_ref().and_then(|value|value.get("report")).and_then(Value::as_str)==Some("L-News-Assistant") {
+        if monitor_key=="world_trends" || item.provenance.as_ref().and_then(|value|value.get("report")).and_then(Value::as_str)==Some("L-News-Assistant") {
             if let Some(superseded) = item.provenance.as_ref().and_then(|value| value.get("superseded_document_ids")).and_then(Value::as_array) {
                 crate::identity::merge_collector_duplicates(tx,monitor_id,monitor_item_db_id,document_db_id,&aliases,superseded)?;
             }
@@ -1078,7 +1343,7 @@ mod identity_integration_tests {
   if v.pointer("/manifest/run/collector").is_some(){import_collector_bundle(db,v).unwrap();return;}
   // Exercise the exact common validation/import path used after ZIP parsing.
   let manifest_value=v["manifest"].clone();let manifest=serde_json::from_value(manifest_value.clone()).unwrap();
-  let parsed=ParsedBundle{input_kind:"test-github".into(),bundle_sha256:hex::encode(Sha256::digest(serde_json::to_vec(&v).unwrap())),manifest_value,manifest,publication_values:v["publications"].as_array().unwrap().clone(),publications:serde_json::from_value(v["publications"].clone()).unwrap(),source_metrics:v["source_metrics"].as_array().unwrap().clone(),run_metrics:v["run_metrics"].clone(),full_texts:serde_json::from_value(v["full_texts"].clone()).unwrap(),entities:vec![]};
+  let parsed=ParsedBundle{input_kind:"test-github".into(),bundle_sha256:hex::encode(Sha256::digest(serde_json::to_vec(&v).unwrap())),manifest_value,manifest,publication_values:v["publications"].as_array().unwrap().clone(),publications:serde_json::from_value(v["publications"].clone()).unwrap(),source_metrics:v["source_metrics"].as_array().unwrap().clone(),run_metrics:v["run_metrics"].clone(),full_texts:serde_json::from_value(v["full_texts"].clone()).unwrap(),entities:vec![],trends:vec![]};
   validate_and_ingest(db,Path::new("test"),parsed).unwrap();
  }
  fn check_order(api_first:bool){
@@ -1128,6 +1393,55 @@ mod identity_integration_tests {
   assert_eq!(conn.query_row("select count(*) from documents",[],|r|r.get::<_,i64>(0)).unwrap(),1);
   assert_eq!(runs.iter().map(|r|r.publications).sum::<i64>(),1);
   drop(conn);let _=std::fs::remove_dir_all(dir);
+ }
+ #[test]
+ fn existing_desktop_database_gets_cnn_aliases_before_the_next_feed_arrives() {
+  let dir=test_directory("monitor-cnn-upgrade");let path=dir.join("test.sqlite");crate::db::initialize_database(&path).unwrap();
+  let route="/2026/11/27/world/putin-lukashenko-ukraine-russia-mongolia-intl";
+  let mut nd=bundle(true,"old-client-cnn",&format!("https://cnn.com{route}"),"Full body. ","FULL_TEXT");nd["manifest"]["run"]["assistant_id"]=json!(3);import(&path,nd);
+  let conn=crate::db::open_database(&path).unwrap();conn.execute("DELETE FROM document_url_aliases WHERE url_key LIKE 'edition:cnn.com:%'",[]).unwrap();conn.execute("DELETE FROM schema_migrations WHERE version>=11",[]).unwrap();drop(conn);
+  crate::db::initialize_database(&path).unwrap();import(&path,bundle(false,"later-github-cnn",&format!("https://lite.cnn.com{route}"),"Lead","SNIPPET"));
+  let conn=crate::db::open_database(&path).unwrap();assert_eq!(conn.query_row("select count(*) from documents",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+  drop(conn);let _=std::fs::remove_dir_all(dir);
+ }
+ #[test]
+ fn cnn_newsdata_and_github_lite_urls_are_one_article_in_both_import_orders() {
+  for newsdata_first in [true,false] {
+   let dir=test_directory("monitor-cnn-newsdata");let path=dir.join("test.sqlite");crate::db::initialize_database(&path).unwrap();
+   let route="/2026/11/27/world/putin-lukashenko-ukraine-russia-mongolia-intl";
+   let mut nd=bundle(true,"newsdata-cnn",&format!("https://cnn.com{route}"),"Full body. ","FULL_TEXT");nd["manifest"]["run"]["assistant_id"]=json!(3);
+   let gh=bundle(false,"github-cnn",&format!("https://lite.cnn.com{route}"),"Lead","SNIPPET");
+   if newsdata_first{import(&path,nd);import(&path,gh);}else{import(&path,gh);import(&path,nd);}
+   let conn=crate::db::open_database(&path).unwrap();assert_eq!(conn.query_row("select count(*) from documents",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+   drop(conn);let _=std::fs::remove_dir_all(dir);
+  }
+ }
+ #[test]
+ fn newsdata_shares_all_existing_feed_identities_and_preserves_yesterday_publication_time() {
+  for newsdata_first in [false,true] {
+   let dir=test_directory("monitor-newsdata");let path=dir.join("test.sqlite");crate::db::initialize_database(&path).unwrap();
+   let mut feeds=vec![bundle(false,"gh-shared","https://example.com/shared","Original full body. ","FULL_TEXT")];
+   for id in [1,2,3] {
+    let mut b=bundle(true,&format!("feed-{id}-shared"),"https://example.com/shared?utm_source=newsdata","Preview","SNIPPET");
+    b["manifest"]["run"]["assistant_id"]=json!(id);b["manifest"]["run"]["collector_run_id"]=json!(format!("collector-{id}"));feeds.push(b);
+   }
+   if newsdata_first {feeds.reverse();}
+   for b in feeds {import(&path,b);}
+   let mut unique=bundle(true,"newsdata-yesterday","https://example.com/yesterday","Publication body. ","FULL_TEXT");
+   unique["manifest"]["run"]["assistant_id"]=json!(3);unique["manifest"]["run"]["collector_number"]=json!(2);
+   unique["manifest"]["run"]["collector_run_id"]=json!("newsdata-yesterday-run");
+   unique["manifest"]["run"]["started_at"]=json!("2026-11-28T09:17:00Z");
+   unique["publications"][0]["publication"]["published_at"]=json!("2026-11-27T10:29:41Z");
+   import(&path,unique.clone());import(&path,unique);
+   let runs=crate::db::list_runs(&path,"lukashenko").unwrap();assert_eq!(runs.len(),5);
+   assert_eq!(runs.iter().filter(|r|r.collector_assistant_id==Some(3)).count(),2);
+   let conn=crate::db::open_database(&path).unwrap();
+   assert_eq!(conn.query_row("select count(*) from documents",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+   let date:String=conn.query_row("select published_at from documents where document_uid='newsdata-yesterday'",[],|r|r.get(0)).unwrap();
+   assert_eq!(date,"2026-11-27T10:29:41Z");
+   assert_eq!(runs.iter().map(|r|r.publications).sum::<i64>(),2);
+   drop(conn);let _=std::fs::remove_dir_all(dir);
+  }
  }
  #[test]
  fn archive_countries_follow_publishers_inside_a_shared_story() {
@@ -1238,7 +1552,7 @@ mod identity_integration_tests {
   conn.execute("INSERT INTO moderation_flags VALUES('lukashenko','lapi_tag_1','editor','Editor','2026-11-25')",[]).unwrap();
   conn.execute("INSERT INTO moderation_exclusions VALUES('lukashenko','lapi_tag_2','Editor','2026-11-25')",[]).unwrap();
   let mut blog=bundle(false,"gh-liveblog","https://tagesspiegel.de/internationales/liveblog/selenskyj-16206302.html","A separate live news chronology","SNIPPET");blog["manifest"]["run"]["run_number"]=json!(166);import(&path,blog);
-  conn.execute("DELETE FROM schema_migrations WHERE version=10",[]).unwrap();
+  conn.execute("DELETE FROM schema_migrations WHERE version>=10",[]).unwrap();
   for _ in 0..2{crate::db::initialize_database(&path).unwrap();}
   assert_eq!(conn.query_row("SELECT count(*) FROM monitor_items",[],|r|r.get::<_,i64>(0)).unwrap(),2);
   assert_eq!(crate::identity::stable_uid(&conn,"lapi_tag_2").unwrap(),"lapi_tag_0");
@@ -1354,3 +1668,4 @@ mod identity_integration_tests {
      std::fs::remove_dir_all(dir).unwrap();
  }
 }
+

@@ -33,12 +33,20 @@ function terms(values: unknown) {
 export function makeNewsSearch(task: string, compact: string, plan: unknown, window: Window, now = Date.now()): NewsSearch | null {
   const proposal = plan && typeof plan === "object" ? plan as { terms?: unknown; date?: unknown } : {};
   let groups = Array.isArray(proposal.terms) ? proposal.terms.slice(0, 4).map(terms).filter(group => group.length) : [];
+  // A bilingual plan occasionally puts all people and places of one language
+  // into a single OR group, then ANDs it with the whole other language.
+  const languageBucket = (group: string[], script: RegExp) => group.length >= 3 && group.every(term => script.test(term));
+  if (groups.length === 2 && groups.some(group => languageBucket(group, /\p{Script=Cyrillic}/u)) &&
+      groups.some(group => languageBucket(group, /\p{Script=Latin}/u))) groups = [];
   if (groups.length < 2) {
     const quotes = terms([...task.matchAll(/[«“"]([^»”"]{3,72})[»”"]/gu)].map(match => match[1]));
     const remaining = quotes.reduce((value, phrase) => value.replaceAll(phrase, ""), compact);
     const original = remaining.match(/\p{L}{4,}/gu) || [];
     const stops = /^(?:президент|интервью|сообщил|сообщение|сообщения|публикации|первоисточник|случилось|случившихся|произош[её]л|сказал|заявил|событие|события|инцидент|першакрыніца|здарэнне|паведаміў|president|interview|search|original|first|earliest|article|report|statement|incident|event)$/iu;
-    const words = [...new Set(original.map(word => word.toLowerCase()).filter(word => !stops.test(word)))];
+    // Distinctive names inside the headline survive generic verbs and search instructions.
+    const named = original.slice(1).filter(word => /^\p{Lu}/u.test(word));
+    const words = [...new Set([...named, ...original].map(word => word.toLowerCase())
+      .filter(word => !stops.test(word) && !/^опубликован[а-яё]*$/iu.test(word)))];
     groups = [...(quotes.length ? [quotes] : []), ...words.slice(0, quotes.length ? 2 : 3).map(word => [word])];
   }
   if (groups.length < 2) return null;

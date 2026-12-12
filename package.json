@@ -1,11 +1,11 @@
 {
   "name": "monitor-dashboard",
   "private": true,
-  "version": "0.9.49",
+  "version": "0.9.62",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node scripts/prepare-readability.mjs",
+    "prebuild": "node scripts/check-release-version.mjs && node scripts/prepare-readability.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "pretauri": "node scripts/prepare-readability.mjs",
@@ -13,7 +13,7 @@
     "precheck": "node scripts/prepare-readability.mjs",
     "check": "tsc --noEmit",
     "test:event-period": "node --experimental-strip-types --test scripts/event-period.test.mjs",
-    "test:startup-cache": "node --experimental-strip-types --test scripts/startup-cache.test.mjs",
+    "test:startup-cache": "node --experimental-strip-types --test scripts/startup-cache.test.mjs scripts/overview-cache.test.mjs",
     "test:zoom-language": "node --experimental-strip-types --test scripts/zoom-editorial-language.test.mjs"
   },
   "dependencies": {
@@ -29,6 +29,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "fflate": "0.8.2",
     "typescript": "^7.0.2",
     "vite": "^8.3.0"
   }

@@ -1,6 +1,7 @@
 mod db;
 mod fulltext;
 mod importer;
+mod operator_seed;
 mod identity;
 mod models;
 mod perf;
@@ -123,12 +124,23 @@ fn import_dashboard_bundle(path: String, state: State<'_, AppState>) -> Result<I
 }
 
 #[tauri::command]
-fn get_dashboard_overview(
+async fn get_dashboard_overview(
     monitor_key: String,
     period_days: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<DashboardOverview, String> {
-    perf::measure(&state.db_path, "dashboard", &monitor_key, || db::dashboard_overview(&state.db_path, &monitor_key, period_days))
+    let path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        perf::measure(&path, "dashboard", &monitor_key, || db::dashboard_overview(&path, &monitor_key, period_days))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_world_trends_overview(period_days: i64, state: State<'_, AppState>) -> Result<crate::models::WorldTrendsOverview, String> {
+    let path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        perf::measure(&path, "world_trends", "world_trends", || db::world_trends_overview(&path, period_days))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -695,9 +707,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(&format!("Monitor {}", app.package_info().version))?;
+            }
             let app_data_dir = app.path().app_data_dir()?;
             let db_path = app_data_dir.join("monitor-dashboard.sqlite3");
             db::initialize_database(&db_path).map_err(std::io::Error::other)?;
+            let seed_path = app.path().resolve(operator_seed::RESOURCE_PATH, tauri::path::BaseDirectory::Resource)?;
+            operator_seed::import_if_needed(&db_path, &seed_path).map_err(std::io::Error::other)?;
             app.manage(AppState { db_path });
             Ok(())
         })
@@ -710,6 +727,7 @@ pub fn run() {
             import_dashboard_bundle,
             read_networks_jsonl,
             get_dashboard_overview,
+            get_world_trends_overview,
             list_publications,
             list_topic_bucket_publications,
             get_archive_facets,

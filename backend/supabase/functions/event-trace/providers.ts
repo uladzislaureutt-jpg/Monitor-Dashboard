@@ -1,6 +1,7 @@
-import { metadataPage, plain, publicArticleUrl, readPage, readTelegramFeed, readTelegramPost, redirectedToHome, telegramFeedKey, telegramPostKey, type Candidate, type Page, type Window } from "./core.ts";
+import { candidateUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, readPage, readTelegramFeed, readTelegramPost, redirectedToHome, telegramChannelKey, telegramFeedKey, telegramPostKey, type Candidate, type Page, type Window } from "./core.ts";
 
 import { downloadHtml, type Progress } from "./transport.ts";
+import { platformFeed, publisherFeeds, readPublisherFeed } from "./feeds.ts";
 
 const tavilyEndpoint = "https://api.tavily.com/search";
 const brightEndpoint = "https://mcp.brightdata.com/mcp";
@@ -27,7 +28,7 @@ export async function tavily(query: string, window: Window, deadline: number, do
   const payload = await response.json();
   if (!Array.isArray(payload.results)) throw new Error("tavily_format");
   return payload.results.flatMap((row: Record<string, unknown>) => {
-    const url = publicArticleUrl(row.url);
+    const url = candidateUrl(row.url);
     return url ? [{ url, title: plain(row.title), excerpt: plain(row.content) }] : [];
   });
 }
@@ -114,7 +115,7 @@ export async function brightSearch(queries: string[], country: string | null, wi
           continue;
         }
         for (const row of rows.slice(0, 7)) {
-          const url = publicArticleUrl(row.link || row.url);
+          const url = candidateUrl(row.link || row.url);
           if (url) hits.push({ url, title: plain(row.title), excerpt: plain(row.description) });
         }
       } catch (error) {
@@ -134,6 +135,7 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
   const signal = deadlineSignal(deadline, 6500);
   const progress: Progress = { phase: "dns" };
   const result = (page: Page): Page => ({ ...page, transport: { ...progress, milliseconds: Date.now() - start } });
+  if (/\.(?:pdf|png|jpe?g|webp)$/i.test(new URL(candidate.url).pathname)) return result(metadataPage(candidate, "unsupported"));
   const post = telegramPostKey(candidate.url);
   let bestPost: Page | null = null;
   function parse<T>(operation: () => T): T | null {
@@ -142,14 +144,15 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
     try { return operation(); }
     finally { budget?.record(performance.now() - began); }
   }
-  async function download(target: string) {
-    let url = publicArticleUrl(target);
-    for (let hop = 0; hop < 4 && url && !signal.aborted; hop++) {
+  async function download(target: string, kind: "html" | "feed" = "html", requestSignal = signal) {
+    let url = publicSourceUrl(target);
+    for (let hop = 0; hop < 4 && url && !requestSignal.aborted; hop++) {
       const current = new URL(url);
-      const reply = await downloadHtml(current, signal, progress);
+      if (/\.(?:pdf|png|jpe?g|webp)$/i.test(current.pathname)) return { url, html: "", resource: true };
+      const reply = await downloadHtml(current, requestSignal, progress, kind);
       if (!reply) return null;
       if (reply.status >= 300 && reply.status < 400) {
-        url = publicArticleUrl(reply.headers.get("location"), url);
+        url = publicSourceUrl(reply.headers.get("location"), url);
         continue;
       }
       return { url, html: reply.html };
@@ -170,11 +173,28 @@ export async function openArticle(candidate: Candidate, deadline: number, budget
       }
       return result(bestPost || metadataPage(candidate, signal.aborted ? "timeout" : "unavailable"));
     }
-    const page = await download(candidate.url);
-    if (page && redirectedToHome(candidate.url, page.url)) return result(metadataPage(candidate, "redirect_home"));
-    if (page?.html) {
-      const article = parse(() => telegramFeedKey(candidate.url) ? readTelegramFeed(page.html, candidate.url, candidate)
-        : readPage(page.html, page.url, candidate, budget?.allowReadability()));
+    const channel = telegramChannelKey(candidate.url);
+    const knownFeed = platformFeed(candidate.url);
+    const before = channel && new URL(candidate.url).searchParams.get("before");
+    const term = channel && plain(new URL(candidate.url).searchParams.get("q"), 80);
+    const suffix = term ? "?q=" + encodeURIComponent(term) : before && /^[1-9]\d{0,10}$/.test(before) ? "?before=" + before : "";
+    const channelUrl = channel && ("https://t.me/s/" + channel + suffix);
+    const page = await download(channelUrl || candidate.url, "html", knownFeed ? deadlineSignal(deadline, 2800) : signal).catch(() => null);
+    if (page && "resource" in page) return result(metadataPage({ ...candidate, url: page.url }, "unsupported"));
+    const home = page && redirectedToHome(candidate.url, page.url);
+    if (page || knownFeed) {
+      const article = home ? metadataPage(candidate, "redirect_home") : page?.html ? parse(() => channel ? readTelegramFeed(page.html, "https://t.me/s/" + channel, candidate)
+        : readPage(page.html, page.url, candidate, budget?.allowReadability())) : null;
+      if (article && (article.access === "readable" || article.paywalled || article.listing)) return result(article);
+      const feeds = knownFeed ? [knownFeed] : page?.html && !home ? parse(() => publisherFeeds(page.html, candidate.url)) ?? [] : [];
+      for (const feed of feeds.slice(0, 1)) {
+        if (signal.aborted) break;
+        try {
+          const reply = await download(feed, "feed");
+          const entry = reply?.html ? parse(() => readPublisherFeed(reply.html, reply.url, candidate)) : null;
+          if (entry && entry.access !== "metadata") return result(entry);
+        } catch { /* Retain the original page and explicit incomplete-access status. */ }
+      }
       if (article) return result(article);
     }
   } catch { /* Keep the search card and its original URL. */ }
@@ -185,14 +205,33 @@ export function cloudflareConfigured(): boolean {
   return Boolean(Deno.env.get("EVENT_CLOUDFLARE_ACCOUNT_ID") && Deno.env.get("EVENT_CLOUDFLARE_API_TOKEN"));
 }
 
-export async function eventModel(system: string, input: unknown, deadline: number, maxMillis: number, maxTokens: number) {
+function eventCredentials() {
   const account = Deno.env.get("EVENT_CLOUDFLARE_ACCOUNT_ID");
   const token = Deno.env.get("EVENT_CLOUDFLARE_API_TOKEN");
   if (!account || !token || !/^[0-9a-f]{32}$/i.test(account)) return null;
   // Separate account is a runtime guard as well as a separate secret.
   const reviewAccounts = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID_2", "CLOUDFLARE_SECONDARY_ACCOUNT_ID",
     "CLOUDFLARE_BACKUP_ACCOUNT_ID", "CLOUDFLARE_W_REVIEW_ACCOUNT_ID"].map((key) => Deno.env.get(key)?.toLowerCase());
-  if (reviewAccounts.includes(account.toLowerCase())) return null;
+  return reviewAccounts.includes(account.toLowerCase()) ? null : { account, token };
+}
+
+export async function translateQuery(text: string, from: string, to: string, deadline: number) {
+  const credentials = eventCredentials();
+  if (!credentials) return null;
+  const reply = await fetch(`https://api.cloudflare.com/client/v4/accounts/${credentials.account}/ai/run/@cf/meta/m2m100-1.2b`, {
+    method: "POST", redirect: "error", signal: deadlineSignal(deadline, 4500),
+    headers: { Authorization: "Bearer " + credentials.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: plain(text, 240), source_lang: from, target_lang: to }),
+  });
+  if (!reply.ok) { await reply.body?.cancel(); throw Error("translation_unavailable"); }
+  const result = (await reply.json()).result;
+  return typeof result?.translated_text === "string" ? plain(result.translated_text, 300) || null : null;
+}
+
+export async function eventModel(system: string, input: unknown, deadline: number, maxMillis: number, maxTokens: number) {
+  const credentials = eventCredentials();
+  if (!credentials) return null;
+  const { account, token } = credentials;
   try {
     const reply = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${cfModel}`, {
       method: "POST", redirect: "error", signal: deadlineSignal(deadline, maxMillis),

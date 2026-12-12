@@ -20,6 +20,7 @@ const MIGRATION_0007: &str = include_str!("../migrations/0007_publication_identi
 const MIGRATION_0008: &str = include_str!("../migrations/0008_l_monitor_run_identity.sql");
 
 const MIGRATION_0009: &str = include_str!("../migrations/0009_l_monitor_two_assistants.sql");
+const MIGRATION_0012: &str = include_str!("../migrations/0012_world_trends.sql");
 
 pub fn open_database(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("Не удалось открыть SQLite: {e}"))?;
@@ -123,6 +124,62 @@ pub fn initialize_database(path: &Path) -> Result<(), String> {
         tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (10)", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
+    if current < 11 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        crate::identity::reconcile_l_monitor_identity(&tx)?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (11)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if current < 12 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(MIGRATION_0012).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (12)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if current < 13 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS world_headline_translations (original TEXT PRIMARY KEY, translated TEXT NOT NULL);").map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (13)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if current < 14 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(include_str!("../migrations/0014_world_selected_archive.sql")).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (14)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if current < 15 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let observed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('world_publication_ledger') WHERE name='first_observed_at')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !observed {tx.execute_batch("ALTER TABLE world_publication_ledger ADD COLUMN first_observed_at TEXT;").map_err(|e|e.to_string())?;}
+        let revised:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('world_headline_translations') WHERE name='revision')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !revised {tx.execute_batch("ALTER TABLE world_headline_translations ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;").map_err(|e|e.to_string())?;}
+        tx.execute_batch(include_str!("../migrations/0015_world_dates_and_translations.sql")).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (15)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    if current < 16 {
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        tx.execute_batch(include_str!("../migrations/0016_world_lead_translations.sql")).map_err(|e|e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (16)",[]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e|e.to_string())?;
+    }
+    if current < 17 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(include_str!("../migrations/0017_dashboard_indexes.sql")).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (17)", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn cache_world_status(conn:&Connection,value:&serde_json::Value)->Result<(),String>{
+    if value.get("version").and_then(serde_json::Value::as_i64)!=Some(1)
+        || value.get("monitor_key").and_then(serde_json::Value::as_str)!=Some("world_trends")
+        || value.get("rows").and_then(serde_json::Value::as_array).is_none_or(|v|v.len()>20) {return Ok(());}
+    let raw=serde_json::to_string(value).map_err(|e|e.to_string())?;
+    if raw.len()>65536{return Ok(());}
+    conn.execute("INSERT INTO app_settings(key,value) VALUES('world_trends.runtime_status.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE datetime(json_extract(excluded.value,'$.checked_at'))>=COALESCE(datetime(json_extract(CASE WHEN json_valid(app_settings.value) THEN app_settings.value ELSE '{}' END,'$.checked_at')),'1970-01-01')",[raw]).map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -317,6 +374,13 @@ fn period_clause(alias: &str, parameter: &str) -> String {
     )
 }
 
+fn monitor_period_clause(monitor_key: &str, alias: &str, parameter: &str) -> String {
+    let dated = period_clause(alias, parameter);
+    if monitor_key == "world_trends" {
+        format!("(datetime(COALESCE({alias}.published_at,{alias}.first_seen_at))<=datetime('now','+5 minutes') AND ({parameter} IS NULL OR datetime(COALESCE({alias}.published_at,{alias}.first_seen_at))>=datetime('now','-'||{parameter}||' days')))")
+    } else { dated }
+}
+
 fn publication_row(row: &Row<'_>) -> rusqlite::Result<PublicationSummary> {
     let official: Option<i64> = row.get(13)?;
     Ok(PublicationSummary {
@@ -349,7 +413,7 @@ fn publication_select() -> String {
         SELECT
             mi.id,
             d.document_uid,
-            d.title,
+            CASE WHEN m.monitor_key='world_trends' THEN COALESCE((SELECT translated FROM world_headline_translations WHERE original=d.title),d.title) ELSE d.title END,
             d.url,
             d.published_at,
             s.canonical_name,
@@ -359,7 +423,7 @@ fn publication_select() -> String {
             e.event_locality,
             e.event_object,
             e.event_problem,
-            d.excerpt,
+            CASE WHEN m.monitor_key='world_trends' THEN COALESCE((SELECT translated FROM world_lead_translations lt WHERE lt.document_id=d.id AND lt.original_title=d.title AND lt.original=d.excerpt),d.excerpt) ELSE d.excerpt END,
             mi.official_response,
             mi.score,
             d.preview_image_url,
@@ -394,13 +458,16 @@ fn count_points(
 
 fn topic_trend_points(conn:&Connection,base:&str,monitor_key:&str,period_days:Option<i64>,trend_bucket:&str,categories:&[CountPoint])->Result<Vec<TopicTrendPoint>,String>{let mut result=Vec::new();for category in categories.iter().filter(|i|!i.label.eq_ignore_ascii_case("Без категории")).take(4){let sql=format!("SELECT {trend_bucket} AS bucket, COUNT(DISTINCT mi.id) AS count {base} AND d.published_at IS NOT NULL AND mi.category=?3 GROUP BY bucket ORDER BY bucket");let mut stmt=conn.prepare(&sql).map_err(|e|format!("Не удалось подготовить динамику темы: {e}"))?;let rows=stmt.query_map(params![monitor_key,period_days,category.label.as_str()],|row|Ok(TopicTrendPoint{bucket:row.get(0)?,category:category.label.clone(),count:row.get(1)?})).map_err(|e|format!("Не удалось рассчитать динамику темы: {e}"))?;result.extend(rows.collect::<Result<Vec<_>,_>>().map_err(|e|format!("Не удалось прочитать динамику темы: {e}"))?);}Ok(result)}
 fn person_breakdown(conn:&Connection,base:&str,monitor_key:&str,period_days:Option<i64>)->Result<Vec<CountPoint>,String>{
-    let entity_base=base.replacen(
-        " WHERE ",
-        " JOIN document_entities de ON de.document_id=d.id JOIN entities ent ON ent.id=de.entity_id WHERE ",
-        1,
-    );
+    // Filter/moderate the monitoring items once, before expanding their entities.
+    // Starting from every person repeats the full dashboard joins for each
+    // mention, which is particularly costly on a large operator archive.
     let sql=format!(
-        "SELECT ent.display_name AS label, COUNT(DISTINCT mi.id) AS count {entity_base} AND ent.entity_type='person' GROUP BY ent.normalized_name, ent.display_name HAVING COUNT(DISTINCT mi.id)>=2 ORDER BY count DESC, label LIMIT 8"
+        "WITH filtered_items AS MATERIALIZED (SELECT DISTINCT mi.id AS item_id, d.id AS document_id {base}) \
+         SELECT ent.display_name AS label, COUNT(DISTINCT fi.item_id) AS count \
+         FROM filtered_items fi CROSS JOIN document_entities de ON de.document_id=fi.document_id \
+         JOIN entities ent ON ent.id=de.entity_id WHERE ent.entity_type='person' \
+         GROUP BY ent.normalized_name, ent.display_name HAVING COUNT(DISTINCT fi.item_id)>=2 \
+         ORDER BY count DESC, label LIMIT 8"
     );
     count_points(conn,&sql,monitor_key,period_days)
 }
@@ -542,7 +609,7 @@ fn l_monitor_stories(
     if monitor_key != "lukashenko" {
         return Ok(Vec::new());
     }
-    let period = period_clause("d", "?2");
+    let period = monitor_period_clause(monitor_key, "d", "?2");
     let story_sql = format!(r#"
         SELECT e.id,
                COALESCE(NULLIF(TRIM(e.event_object),''), MIN(d.title)) AS story_title,
@@ -683,7 +750,7 @@ fn latest_overview_cards(
 
 pub fn dashboard_overview(path: &Path, monitor_key: &str, period_days: Option<i64>) -> Result<DashboardOverview, String> {
     let conn = open_database(path)?;
-    let period = period_clause("d", "?2");
+    let period = monitor_period_clause(monitor_key, "d", "?2");
     let base = format!(
         "FROM monitor_items mi JOIN monitors m ON m.id=mi.monitor_id JOIN documents d ON d.id=mi.document_id LEFT JOIN sources s ON s.id=d.source_id LEFT JOIN event_items ei ON ei.monitor_item_id=mi.id AND ei.relation='primary' LEFT JOIN events e ON e.id=ei.event_id WHERE m.monitor_key=?1 AND {period} AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)"
     );
@@ -795,7 +862,20 @@ pub fn dashboard_overview(path: &Path, monitor_key: &str, period_days: Option<i6
         "{} WHERE m.monitor_key=?1 AND {} AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) AND NULLIF(TRIM(d.preview_image_url),'') IS NOT NULL ORDER BY COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at)) DESC, mi.id DESC {card_limit}",
         publication_select(), period
     );
-    let visuals = crate::perf::measure(path, "dashboard_visuals", monitor_key, || latest_overview_cards(&conn, &visuals_sql, monitor_key, period_days, &story_ids))?;
+    let visuals = crate::perf::measure(path, "dashboard_visuals", monitor_key, || {
+        if monitor_key != "world_trends" {
+            return latest_overview_cards(&conn, &visuals_sql, monitor_key, period_days, &story_ids);
+        }
+        // A bounded candidate pool, ordered by per-newsroom rank rather than
+        // global recency. Prefer confirmed world events within each newsroom.
+        let sql = format!(
+            "{} WHERE m.monitor_key=?1 AND {} AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) AND NULLIF(TRIM(d.preview_image_url),'') IS NOT NULL ORDER BY ROW_NUMBER() OVER (PARTITION BY d.source_id ORDER BY CASE WHEN mi.signal_type='world_trend' THEN 0 ELSE 1 END, COALESCE(datetime(d.published_at),datetime(d.last_seen_at),datetime(d.first_seen_at)) DESC, mi.id DESC), CASE WHEN mi.signal_type='world_trend' THEN 0 ELSE 1 END, COALESCE(datetime(d.published_at),datetime(d.last_seen_at),datetime(d.first_seen_at)) DESC, mi.id DESC LIMIT 72",
+            publication_select(), period
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![monitor_key, period_days], publication_row).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    })?;
 
     let recent_sql = format!(
         "{} WHERE m.monitor_key=?1 AND {} AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) ORDER BY COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at)) DESC, mi.id DESC {card_limit}",
@@ -849,7 +929,7 @@ pub fn list_publications(
         "score" => "COALESCE(mi.score, 0) DESC, COALESCE(datetime(d.published_at), datetime(d.first_seen_at)) DESC",
         _ => "COALESCE(datetime(d.published_at), datetime(d.last_seen_at), datetime(d.first_seen_at)) DESC, mi.id DESC",
     };
-    let period = period_clause("d", "?2");
+    let period = monitor_period_clause(monitor_key, "d", "?2");
     let selected_sources: Vec<String> = if sources.is_empty() {
         if source.trim().is_empty() { Vec::new() } else { vec![source.trim().to_string()] }
     } else {
@@ -871,7 +951,9 @@ pub fn list_publications(
         AND {period}
         AND (?3='' OR
              d.title LIKE '%' || ?3 || '%' OR
+             (m.monitor_key='world_trends' AND EXISTS(SELECT 1 FROM world_headline_translations ht WHERE ht.original=d.title AND ht.translated LIKE '%' || ?3 || '%')) OR
              COALESCE(d.excerpt,'') LIKE '%' || ?3 || '%' OR
+             (m.monitor_key='world_trends' AND EXISTS(SELECT 1 FROM world_lead_translations lt WHERE lt.document_id=d.id AND lt.original_title=d.title AND lt.original=d.excerpt AND lt.translated LIKE '%' || ?3 || '%')) OR
              COALESCE(s.canonical_name,'') LIKE '%' || ?3 || '%' OR
              COALESCE(mi.category,'') LIKE '%' || ?3 || '%' OR
              COALESCE(mi.subcategory,'') LIKE '%' || ?3 || '%' OR
@@ -990,6 +1072,68 @@ pub fn archive_facets(path: &Path, monitor_key: &str) -> Result<ArchiveFacets, S
         "SELECT DISTINCT s.canonical_name FROM sources s WHERE EXISTS (SELECT 1 FROM documents d JOIN monitor_items mi ON mi.document_id=d.id JOIN monitors m ON m.id=mi.monitor_id WHERE d.source_id=s.id AND m.monitor_key=?1 AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid)) ORDER BY s.canonical_name",
         monitor_key)?;
     Ok(ArchiveFacets { categories, regions, sources })
+}
+
+pub fn world_trends_overview(path: &Path, period_days: i64) -> Result<crate::models::WorldTrendsOverview, String> {
+    use crate::models::{WorldSourceStats, WorldTrendSummary, WorldTrendsOverview};
+    if ![1, 3, 7].contains(&period_days) { return Err("Период World Trends: 1, 3 или 7 дней".into()); }
+    let conn = open_database(path)?;
+    let generated_at: Option<String> = conn.query_row(
+        "SELECT MAX(r.started_at) FROM runs r JOIN monitors m ON m.id=r.monitor_id WHERE m.monitor_key='world_trends' AND r.dry_run=0", [], |r|r.get(0)).map_err(|e|e.to_string())?;
+    let sql = r#"
+        WITH latest_catalog AS (
+            SELECT srm.source_id FROM source_run_metrics srm WHERE srm.run_id=(
+                SELECT r.id FROM runs r JOIN monitors m ON m.id=r.monitor_id
+                WHERE m.monitor_key='world_trends' AND r.dry_run=0
+                ORDER BY datetime(COALESCE(r.started_at,r.imported_at)) DESC,r.id DESC LIMIT 1)
+        ), counts AS (
+            SELECT d.source_id,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-1 day') THEN 1 ELSE 0 END) AS day,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-7 days') THEN 1 ELSE 0 END) AS week,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-30 days') THEN 1 ELSE 0 END) AS month,
+                SUM(CASE WHEN datetime(COALESCE(d.published_at,d.first_observed_at))>=datetime('now','-365 days') THEN 1 ELSE 0 END) AS year,
+                COUNT(*) AS all_time
+            FROM world_publication_ledger d
+            WHERE 1=1
+              AND (d.published_at IS NULL OR datetime(d.published_at)<=datetime('now','+5 minutes'))
+              AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key='world_trends' AND mx.document_uid=d.document_uid)
+            GROUP BY d.source_id
+        )
+        SELECT s.id,s.canonical_name,s.domain,COALESCE(c.day,0),COALESCE(c.week,0),COALESCE(c.month,0),COALESCE(c.year,0),COALESCE(c.all_time,0),
+            COALESCE((SELECT selected_candidates FROM source_run_metrics WHERE source_id=s.id AND run_id=(SELECT r.id FROM runs r JOIN monitors m ON m.id=r.monitor_id WHERE m.monitor_key='world_trends' AND r.dry_run=0 ORDER BY datetime(r.started_at) DESC,r.id DESC LIMIT 1)),0)
+        FROM sources s LEFT JOIN counts c ON c.source_id=s.id
+        WHERE s.id IN (SELECT source_id FROM latest_catalog) ORDER BY LOWER(s.canonical_name),s.id
+    "#;
+    let mut stmt=conn.prepare(sql).map_err(|e|e.to_string())?;
+    let sources=stmt.query_map([],|r|Ok(WorldSourceStats{id:r.get(0)?,name:r.get(1)?,domain:r.get(2)?,day:r.get(3)?,week:r.get(4)?,month:r.get(5)?,year:r.get(6)?,all_time:r.get(7)?,found_day:r.get(8)?}))
+        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare(r#"
+        WITH all_snapshots AS (
+            SELECT t.trend_id,t.title,t.summary,t.source_count,t.score,t.document_ids_json,r.started_at,r.run_number AS revision
+            FROM world_trend_snapshots t JOIN runs r ON r.id=t.run_id JOIN monitors m ON m.id=r.monitor_id
+            WHERE m.monitor_key='world_trends' AND r.dry_run=0
+              AND datetime(r.started_at)>=datetime('now','-'||?1||' days')
+            UNION ALL
+            SELECT trend_id,title,summary,source_count,score,document_ids_json,snapshot_at AS started_at,0 AS revision
+            FROM world_trend_history WHERE datetime(snapshot_at)>=datetime('now','-'||?1||' days')
+        ), snapshots AS (
+            SELECT *,ROW_NUMBER() OVER(PARTITION BY trend_id ORDER BY datetime(started_at) DESC,revision DESC) AS position FROM all_snapshots
+        ) SELECT trend_id,title,summary,source_count,started_at,document_ids_json
+          FROM snapshots WHERE position=1 ORDER BY datetime(started_at) DESC,score DESC,trend_id
+    "#).map_err(|e|e.to_string())?;
+    let snapshots=stmt.query_map(params![period_days],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))
+        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    let member_sql=format!("{} WHERE m.monitor_key='world_trends' AND d.id IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (SELECT 1 FROM moderation_flags mf WHERE mf.monitor_key=m.monitor_key AND mf.document_uid=d.document_uid) AND NOT EXISTS (SELECT 1 FROM moderation_exclusions mx WHERE mx.monitor_key=m.monitor_key AND mx.document_uid=d.document_uid) ORDER BY datetime(d.published_at) DESC,mi.id DESC",publication_select());
+    let mut members=conn.prepare(&member_sql).map_err(|e|e.to_string())?;
+    let mut trends=Vec::new();
+    for (id,title,summary,source_count,last_seen_at,ids) in snapshots {
+        let publications=members.query_map(params![ids],publication_row).map_err(|e|e.to_string())?
+            .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        if publications.iter().map(|p|p.source.as_str()).collect::<HashSet<_>>().len()>=3 {
+            trends.push(WorldTrendSummary{id,title,summary,source_count,last_seen_at,publications});
+        }
+    }
+    Ok(WorldTrendsOverview{generated_at,sources,trends})
 }
 
 pub fn list_sources(path: &Path, monitor_key: &str, period_days: Option<i64>) -> Result<Vec<SourceSummary>, String> {
@@ -1176,6 +1320,15 @@ pub fn set_app_setting(path: &Path, key: &str, value: &str) -> Result<(), String
         params![key, value],
     )
     .map_err(|e| format!("Не удалось сохранить настройку {key}: {e}"))?;
+    if key == "report.workspace.world_trends.v1" {
+        if let Ok(report) = serde_json::from_str::<serde_json::Value>(value) {
+            if let Some(items) = report.get("items").and_then(serde_json::Value::as_array) {
+                for uid in items.iter().filter_map(|v|v.get("documentUid").and_then(serde_json::Value::as_str)) {
+                    conn.execute("INSERT OR IGNORE INTO world_document_pins(document_uid) VALUES(?1)",[uid]).map_err(|e|e.to_string())?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1261,3 +1414,4 @@ pub fn mark_sync_dry_run(path: &Path, monitor_key: &str, run_number: i64, artifa
     .map_err(|e| format!("Не удалось сохранить dry-run sync status: {e}"))?;
     Ok(())
 }
+

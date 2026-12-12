@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { Buffer } from "node:buffer";
 import { HTTPParser } from "npm:http-parser-js@0.5.10";
 import { publicAddress } from "./core.ts";
@@ -45,13 +46,13 @@ async function connect(addresses: string[], port: number, signal: AbortSignal) {
   throw new Error("no_public_address");
 }
 
-export async function readReply(connection: Pick<Deno.Conn, "read">, progress: Progress) {
+export async function readReply(connection: Pick<Deno.Conn, "read">, progress: Progress, kind: "html" | "feed" = "html") {
   let eof = false;
   let complete = false;
   let size = 0;
   let status = 0;
   let decode = new TextDecoder();
-  const parts: string[] = [];
+  const parts: Buffer[] = [];
   const headers = new Headers();
   const parser = new HTTPParser(HTTPParser.RESPONSE);
   parser.maxHeaderSize = 32_768;
@@ -64,8 +65,9 @@ export async function readReply(connection: Pick<Deno.Conn, "read">, progress: P
       if (/^(?:location|content-type|content-encoding)$/i.test(name)) headers.append(name, value.headers[index + 1]);
     }
     const encoding = headers.get("content-encoding");
-    if (status < 200 || status >= 300 || !/html/i.test(headers.get("content-type") || "") ||
-        (encoding && encoding.toLowerCase() !== "identity")) {
+    const allowed = kind === "feed" ? /xml|rss|atom/i : /html/i;
+    if (status < 200 || status >= 300 || !allowed.test(headers.get("content-type") || "") ||
+        (encoding && !/^(?:identity|gzip)$/i.test(encoding))) {
       complete = true;
       return 1;
     }
@@ -78,7 +80,7 @@ export async function readReply(connection: Pick<Deno.Conn, "read">, progress: P
   };
   parser.onBody = (body, offset, length) => {
     const end = offset + Math.min(length, MAX_BODY - size);
-    parts.push(decode.decode(body.subarray(offset, end), { stream: true }));
+    parts.push(Buffer.from(body.subarray(offset, end)));
     size += end - offset;
   };
   parser.onMessageComplete = () => { if (status >= 200 || status === 101) complete = true; };
@@ -95,10 +97,14 @@ export async function readReply(connection: Pick<Deno.Conn, "read">, progress: P
   }
   if (!progress.status) throw new Error("no_http_headers");
   progress.phase = "complete";
-  return { status, headers, html: parts.join("") + decode.decode() };
+  const bytes = Buffer.concat(parts);
+  // Some archives return the original compressed entity without Content-Encoding.
+  const compressed = bytes[0] === 0x1f && bytes[1] === 0x8b;
+  const html = decode.decode(compressed ? gunzipSync(bytes, { maxOutputLength: MAX_BODY }) : bytes);
+  return { status, headers, html };
 }
 
-export async function downloadHtml(url: URL, signal: AbortSignal, progress: Progress) {
+export async function downloadHtml(url: URL, signal: AbortSignal, progress: Progress, kind: "html" | "feed" = "html") {
   progress.phase = "dns";
   delete progress.status;
   delete progress.error;
@@ -125,10 +131,10 @@ export async function downloadHtml(url: URL, signal: AbortSignal, progress: Prog
     progress.phase = "headers";
     const request = new TextEncoder().encode(
       `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nUser-Agent: Monitor-Event/1.0\r\n` +
-      "Accept: text/html,application/xhtml+xml\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+      `Accept: ${kind === "feed" ? "application/rss+xml,application/atom+xml,application/xml,text/xml" : "text/html,application/xhtml+xml"}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n`,
     );
     for (let offset = 0; offset < request.length;) offset += await connection.write(request.subarray(offset));
-    return await readReply(connection, progress);
+    return await readReply(connection, progress, kind);
   } catch (error) {
     if (!signal.aborted) {
       progress.error = progress.phase === "tls"

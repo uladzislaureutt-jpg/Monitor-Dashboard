@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "max_age_hours": 24,
+  "common": ["scripts/ci-scope.py", "scripts/ci-scope.json", "tests/test_ci_scope.py", ".gitattributes", ".npmrc", ".cargo/**", "rust-toolchain*", "deno.json", "deno.jsonc", "deno.lock"],
+  "frontend": ["package.json", "package-lock.json", "tsconfig*.json", "vite.config.*", "scripts/prepare-readability.mjs", "scripts/check-release-version.mjs"],
+  "workflows": {
+    "build-windows.yml": {"frontend": true, "paths": ["src/**", "src-tauri/**", "scripts/**", "distribution/operator/**"]},
+    "event-trace-checks.yml": {"frontend": true, "paths": ["src/**", "backend/supabase/functions/event-trace/**", "tests/event-trace/**", "scripts/event-period.test.mjs"]},
+    "l-news-pilot.yml": {"frontend": true, "paths": ["backend/supabase/functions/l-news-collector/**", "backend/supabase/functions/monitor-sync/**", "backend/supabase/functions/l-newsdata-audit/**", "src/**", "src-tauri/**", "tests/importer-harness/**", "tests/ui/**", "tests/fixtures/**"]},
+    "networks-typecheck.yml": {"frontend": true, "paths": ["src/**", "tests/networks.test.mjs"]},
+    "sync-backfill-offline.yml": {"paths": ["src-tauri/src/sync.rs", "scripts/test-sync-backfill-rust.py"]},
+    "world-trends-checks.yml": {"frontend": true, "paths": ["src/**", "src-tauri/**", "tests/importer-harness/**", "tests/world-ui/**", "backend/supabase/functions/monitor-sync/**"]}
+  }
+}

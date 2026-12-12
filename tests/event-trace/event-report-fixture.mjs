@@ -18,7 +18,7 @@ const report = makeEventReport({
   id:"sample-amber", task:"Освещение истории с янтарным креслом для Дональда Трампа",
   status:"complete", stage:"done", options:{from:"2026-11-18",through:"2026-11-19"},
   created_at:"2026-11-19T09:00:00Z",
-  result:{entries, earliestId:"S01", citedSourceIds:["S01"], checked:3, search:{tavily:0,brightData:0}, warnings:[],
+  result:{entries, evidenceVersion:2, earliestId:"S01", citedSourceIds:["S01"], checked:3, search:{tavily:0,brightData:0}, warnings:[],
     checkedAt:"2026-11-19T09:20:00Z",
     summary:"TVN24+ сообщил о подарке Кароля Навроцкого. Украинское издание hromadske пересказало эту публикацию со ссылкой на оригинал.",
     summarySources:["S01","S03"], observations:[

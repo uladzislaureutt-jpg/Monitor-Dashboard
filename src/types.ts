@@ -1,5 +1,18 @@
 export type ViewKey = "dashboard" | "archive" | "report" | "analytics" | "sources" | "data";
-export type PeriodDays = 1 | 7 | 30 | 365 | null;
+export type PeriodDays = 1 | 3 | 7 | 30 | 365 | null;
+
+export type WorldSourceStats = {
+  id: number; name: string; domain: string | null;
+  day: number; week: number; month: number; year: number; allTime: number;
+  foundDay?: number;
+};
+export type WorldTrendSummary = {
+  id: string; title: string; summary: string; sourceCount: number;
+  lastSeenAt: string; publications: PublicationSummary[];
+};
+export type WorldTrendsOverview = {
+  generatedAt: string | null; sources: WorldSourceStats[]; trends: WorldTrendSummary[];
+};
 
 export type RunSummary = {
   collector: string | null;
@@ -420,3 +433,4 @@ export type TikTokTranscriptResult = {
   segments: TikTokTranscriptSegment[];
   warnings: string[];
 };
+

@@ -1,6 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { monitors } from "./monitor-config.ts";
 import { filterLMonitorBundle } from "./l-monitor-bundle.ts";
+import { filterWorldBundle } from "./world-bundle.ts";
+import { loadWorldStatus } from "./world-status.ts";
 import {
   FALLBACK_BUCKET, FALLBACK_MAX_BYTES, FALLBACK_ID_BASE, fallbackArtifactId,
   fallbackRunFromId, fallbackPath, isValidFallbackName,
@@ -17,23 +20,7 @@ const headers = {
 // 0.9.0 is the first versioned Windows build that imports the Assistant feed.
 const firstAssistantVersion = "0.9.0";
 
-const monitors: Record<string, { repo: string; prefix: string; secret: string }> = {
-  social_economic: {
-    repo: "uladzislaureutt-jpg/SE-monitor",
-    prefix: "dashboard-bundle-social-",
-    secret: "GITHUB_SE_MONITOR_TOKEN",
-  },
-  lukashenko: {
-    repo: "vladreuth-cmd/M-Trouble",
-    prefix: "dashboard-bundle-l-monitor-",
-    secret: "GITHUB_L_MONITOR_TOKEN",
-  },
-  tiktok: {
-    repo: "vlreuth-ctrl/TikTok-Monitor",
-    prefix: "dashboard-bundle-tiktok-",
-    secret: "GITHUB_TIKTOK_MONITOR_TOKEN",
-  },
-};
+
 
 function versionAtLeast(current: string, minimum: string) {
   const parse = (value: string) => value.split(".").map((part) => Number(part.replace(/\D.*$/, "")) || 0);
@@ -97,7 +84,7 @@ function bytesToBase64(bytes: Uint8Array) {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("", { status: 204, headers });
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (req.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -190,6 +177,7 @@ Deno.serve(async (req: Request) => {
 
   if (action === "list") {
     const byRun = new Map<number, any>();
+    let latestWorldReport:any=null;
     let githubError = "";
     let storageError = "";
     if (token) {
@@ -204,6 +192,8 @@ Deno.serve(async (req: Request) => {
           const pageArtifacts = Array.isArray(body?.artifacts) ? body.artifacts : [];
           for (const artifact of pageArtifacts) {
             if (artifact?.expired) continue;
+            if(monitorKey==='world_trends'&&/^world-trends-report-\d+$/.test(String(artifact?.name))&&(!latestWorldReport||Date.parse(artifact.created_at)>Date.parse(latestWorldReport.created_at)))latestWorldReport=artifact;
+            if (cfg.firstCompleteArchiveAt && !(Date.parse(String(artifact?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt))) continue;
             const run = parseRun(String(artifact?.name ?? ""), cfg.prefix);
             if (run == null) continue;
             const id = Number(artifact?.id ?? 0);
@@ -246,7 +236,12 @@ Deno.serve(async (req: Request) => {
     }
     if (!byRun.size && storageError) return json({ error: "FALLBACK_LIST_FAILED" }, 502);
     const artifacts = [...byRun.values()].sort((a, b) => a.run_number - b.run_number);
+    let worldStatus:unknown=null;
+    if(monitorKey==='world_trends'&&latestWorldReport&&token){
+      try{worldStatus=await loadWorldStatus(cfg.repo,token,Number(latestWorldReport.id));}catch{ /* Optional runtime statistics never block publication delivery. */ }
+    }
     return json({ ok: true, monitor_key: monitorKey, artifacts,
+      ...(monitorKey==='world_trends'?{world_status:worldStatus}:{}),
       latest_remote_run: artifacts.length ? artifacts[artifacts.length - 1].run_number : null,
       github_degraded: Boolean(githubError), supabase_degraded: Boolean(storageError) });
   }
@@ -288,7 +283,7 @@ Deno.serve(async (req: Request) => {
     }
     const meta = await metaResponse.json();
     const run = parseRun(String(meta?.name ?? ""), cfg.prefix);
-    if (run == null || meta?.expired) return json({ error: "ARTIFACT_NOT_ALLOWED" }, 403);
+    if (run == null || meta?.expired || (cfg.firstCompleteArchiveAt && !(Date.parse(String(meta?.created_at)) >= Date.parse(cfg.firstCompleteArchiveAt)))) return json({ error: "ARTIFACT_NOT_ALLOWED" }, 403);
 
     const zipResponse = await fetch(
       `https://api.github.com/repos/${cfg.repo}/actions/artifacts/${artifactId}/zip`,
@@ -334,6 +329,10 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    if (monitorKey === 'world_trends' && versionAtLeast(appVersion,'0.9.54') && payload?.world_cache && typeof payload.world_cache==='object') {
+      try { bytes=await filterWorldBundle(bytes,payload.world_cache); }
+      catch { return json({error:'WORLD_DELTA_FAILED'},502); }
+    }
     return json({
       ok: true,
       monitor_key: monitorKey,
@@ -347,3 +346,4 @@ Deno.serve(async (req: Request) => {
 
   return json({ error: "UNKNOWN_ACTION" }, 400);
 });
+

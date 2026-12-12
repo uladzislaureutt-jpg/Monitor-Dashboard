@@ -3,7 +3,14 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { eventPublicationWindow, TASK_LIMIT } from "./core.ts";
 import { cloudflareConfigured } from "./providers.ts";
 import { newscatcherConfigured, newsPageLimit, type NewsAccounting } from "./newscatcher.ts";
-import { trace, type TraceInput } from "./trace.ts";
+import { resumeSession, trace, type TraceInput } from "./trace.ts";
+import { accessConfigured } from "./access.ts";
+import type { TraceResult } from "./core.ts";
+import { pendingSources } from "./recovery.ts";
+import { publicJson, resumeDecision, staleRun } from "./lifecycle.ts";
+
+// Supabase Edge Runtime provides this global at runtime; the JSR declaration is not global under standalone Deno check.
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -15,7 +22,7 @@ const columns = "id,task,options,status,stage,result,created_at,updated_at";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status,
+  return new Response(publicJson(body), { status,
     headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
 
@@ -59,6 +66,7 @@ Deno.serve(async (request: Request) => {
       brightData: Boolean(Deno.env.get("BRIGHT_DATA_API_KEY") || Deno.env.get("EVENT_BRIGHT_DATA_API_KEY")),
       newscatcher: newscatcherConfigured(),
       cloudflare: cloudflareConfigured(),
+      access: accessConfigured(),
     });
 
     const readRun = async (id?: string) => {
@@ -67,12 +75,13 @@ Deno.serve(async (request: Request) => {
       const { data: run, error } = await select.order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (error) return json({ error: "read_failed" }, 503);
       if (!run || run.options?.cleared === true) return json({ run: null }, id ? 404 : 200);
-      if (run.status === "running" && Date.now() - Date.parse(run.created_at) > 115_000) {
-        const result = run.result ? { ...run.result, warnings: [...new Set([...(run.result.warnings ?? []), "deadline"])] } : null;
+      if (run.status === "running" && staleRun(run.updated_at || run.created_at)) {
+        const result = run.result ? { ...run.result, warnings: [...new Set([...(run.result.warnings ?? []), "deadline"])],
+          ...(run.result._session ? { continuation: { available: run.result._session.pass < 3 || pendingSources(run.result._session) > 0, pass: run.result._session.pass, pending: pendingSources(run.result._session) } } : {}) } : null;
         const status = run.result ? "partial" : "failed";
         const { data: expired, error: expiryError } = await admin.from(table)
           .update({ status, stage: "done", result, updated_at: new Date().toISOString() })
-          .eq("owner_id", user.id).eq("id", run.id).eq("status", "running").select(columns).maybeSingle();
+          .eq("owner_id", user.id).eq("id", run.id).eq("status", "running").eq("updated_at", run.updated_at).select(columns).maybeSingle();
         if (expiryError) return json({ error: "read_failed" }, 503);
         if (expired) return json({ run: expired });
         const { data: current, error: currentError } = await admin.from(table).select(columns)
@@ -96,27 +105,57 @@ Deno.serve(async (request: Request) => {
       if (error) return json({ error: "clear_failed" }, 503);
       return cleared ? json({ run: null }) : json({ error: "clear_unavailable" }, 409);
     }
-    if (data?.action !== "start" || typeof data.id !== "string" || !uuid.test(data.id) || typeof data.task !== "string")
+    if (!["start", "resume"].includes(data?.action) || typeof data.id !== "string" || !uuid.test(data.id))
       return json({ error: "invalid_input" }, 400);
 
-    const task = data.task.trim();
-    if (data.from == null || data.from === "") return json({ error: "date_required" }, 400);
-    const window = eventPublicationWindow(data.from, data.through);
-    if (!task || [...task].length > TASK_LIMIT || !window) return json({ error: "invalid_input" }, 400);
-    const payload: TraceInput = { task, window, locale: data.locale === "be" ? "be" : "ru" };
-    const { data: run, error: insertError } = await admin.from(table)
-      .insert({ id: data.id, owner_id: user.id, task, options: payload.window, status: "running", stage: "search" })
-      .select(columns).single();
-    if (insertError?.code === "23505") return await readRun(data.id);
-    if (insertError || !run) return json({ error: "start_failed" }, 503);
+    const worker = crypto.randomUUID();
+    let run; let payload: TraceInput; let previous: TraceResult | null = null;
+    if (data.action === "resume") {
+      if (typeof data.requestId !== "string" || !uuid.test(data.requestId)) return json({ error: "invalid_input" }, 400);
+      const { data: stored, error } = await admin.from(table).select(columns).eq("owner_id", user.id).eq("id", data.id).maybeSingle();
+      if (error) return json({ error: "read_failed" }, 503);
+      if (!stored) return json({ error: "resume_unavailable" }, 409);
+      const decision = resumeDecision(stored, data.requestId);
+      if (decision === "unavailable") return json({ error: "resume_unavailable" }, 409);
+      if (decision === "read") return await readRun(data.id);
+      previous = stored.result;
+      const window = eventPublicationWindow(stored.options.from, stored.options.through);
+      if (!window) return json({ error: "resume_unavailable" }, 409);
+      payload = { task: stored.task, window, locale: stored.options.locale === "be" ? "be" : "ru" };
+      const { data: claimed, error: claimError } = await admin.from(table).update({ status: "running", stage: "sources",
+        options: { ...stored.options, worker, lastResumeKey: data.requestId }, updated_at: new Date().toISOString() })
+        .eq("owner_id", user.id).eq("id", data.id).eq("updated_at", stored.updated_at).in("status", ["partial", "failed"])
+        .select(columns).maybeSingle();
+      if (claimError) return json({ error: "resume_failed" }, 503);
+      if (!claimed) return await readRun(data.id);
+      run = claimed;
+    } else {
+      if (typeof data.task !== "string") return json({ error: "invalid_input" }, 400);
+      const task = data.task.trim();
+      if (data.from == null || data.from === "") return json({ error: "date_required" }, 400);
+      const window = eventPublicationWindow(data.from, data.through);
+      if (!task || [...task].length > TASK_LIMIT || !window) return json({ error: "invalid_input" }, 400);
+      payload = { task, window, locale: data.locale === "be" ? "be" : "ru" };
+      const { data: inserted, error } = await admin.from(table)
+        .insert({ id: data.id, owner_id: user.id, task, options: { ...window, worker, locale: payload.locale }, status: "running", stage: "search" })
+        .select(columns).single();
+      if (error?.code === "23505") return await readRun(data.id);
+      if (error || !inserted) return json({ error: "start_failed" }, 503);
+      run = inserted;
+    }
 
+    let writes = Promise.resolve();
     const write = async (update: Record<string, unknown>) => {
-      const { error } = await admin.from(table).update({ ...update, updated_at: new Date().toISOString() })
-        .eq("owner_id", user.id).eq("id", run.id).eq("status", "running");
-      if (error) throw new Error("event_checkpoint_failed");
+      const pending = writes.then(async () => {
+        const { data: owned, error } = await admin.from(table).update({ ...update, updated_at: new Date().toISOString() })
+          .eq("owner_id", user.id).eq("id", run.id).eq("status", "running").contains("options", { worker }).select("id").maybeSingle();
+        if (error) throw new Error("event_checkpoint_failed");
+        if (!owned) throw new Error("event_lease_lost");
+      });
+      writes = pending.catch(() => {}); await pending;
     };
     EdgeRuntime.waitUntil((async () => {
-      let checkpointResult: unknown = null;
+      let checkpointResult: TraceResult | null = previous;
       let newsRequested = false;
       const accounting: NewsAccounting = {
         reserve: async (page) => {
@@ -137,7 +176,7 @@ Deno.serve(async (request: Request) => {
         const result = await trace(payload, async (stage, result) => {
           await write({ stage, result });
           checkpointResult = result;
-        }, undefined, accounting);
+        }, undefined, accounting, resumeSession(previous));
         const partial = !result.entries.length || result.warnings.some((warning) => warning !== "summary_unavailable");
         await write({ status: partial ? "partial" : "complete", stage: "done", result });
       } catch {
