@@ -258,3 +258,29 @@ Deno.test("an incoming author link can identify a named intermediary, while a bo
   ok(a&&b);const edge=result.provenance?.edges.find(e=>e.fromId===a!.id&&e.toId===b!.id&&e.basis==="named");
   ok(edge?.identityEvidence?.includes(reference));
 });
+
+Deno.test("a Telegram byline needs both clear ownership and a shared passage for a named edge", async () => {
+  const post = "https://t.me/harbor_reporter/74";
+  const reference = "https://desk.example.org/news/update";
+  const quote = "The original warehouse evacuation notice explicitly describes the fire response and the emergency operation in Harbor District this morning.";
+  for (const [credit, passage, expected] of [
+    ["Морозова в своём", quote, true],
+    ["Морозова в своём", "Another dispatch about the warehouse fire.", false],
+    ["Морозова рассказала о публикации в", quote, false],
+    ["Иванова в своем", quote, false],
+    ["Ирина Морозова в своем", quote, false],
+  ] as const) {
+    const pages = new Map([
+      [root, page(root, "Daily News", "<p>Как сообщает журналист Елена Морозова, началась эвакуация.</p><p>" + quote + "</p>")],
+      [reference, page(reference, "Regional News", '<p>Вчера ' + credit + ' <a href="' + post + '">Telegram</a>-канале написала о пожаре.</p>')],
+      [post, page(post, "Harbor Reporter", "<p>" + passage + "</p>")],
+    ]);
+    const result = await trace(input, async () => {}, adapters(pages, () => [{ url: reference }]));
+    const origin = result.entries.find(e => e.url === root);
+    const target = result.entries.find(e => e.url === post);
+    ok(origin && target);
+    const named = result.provenance?.edges.find(e => e.fromId === origin?.id && e.toId === target?.id && e.basis === "named");
+    equal(Boolean(named), expected);
+    if (expected) ok(named?.identityEvidence?.includes(reference));
+  }
+});
