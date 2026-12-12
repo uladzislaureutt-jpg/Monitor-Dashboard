@@ -139,7 +139,7 @@ export function urlKey(value: string): string {
 }
 
 export function plain(value: unknown, max = 420): string {
-  return typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
+  return typeof value === "string" ? value.replace(/\u00ad/gu, "").replace(/\s+/gu, " ").trim().slice(0, max) : "";
 }
 
 export function day(value: unknown): string | null {

@@ -258,3 +258,41 @@ Deno.test("a readable channel listing with no event-period post is eligible for 
     } });
   ok(recovered); ok(result.entries.some(entry => entry.url === post)); ok(!result.entries.some(entry => entry.url === channel));
 });
+
+Deno.test("a translation with a neutral headline is linked to a dated document through an editorial credit", async () => {
+  const root = "https://daily.example.org/notice", doc = "https://papers.example.org/Morozova-and-Petrov-transcript";
+  const translation = "https://weekly.example.org/a-local-view";
+  const dates: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async candidate => {
+      const html = candidate.url === root
+        ? '<h1>Опубликована стенограмма разговора Морозовой и Петрова</h1><p>Текст появился в польских изданиях.</p>'
+        : candidate.url === doc ? '<h1>Morozova and Petrov transcript</h1><p>' + 'A published version of the conversation between Elena Morozova and Ivan Petrov. '.repeat(5) + '</p>'
+        : '<h1>Lokalna perspektywa</h1><p>Rozmowa Eleny Mo\u00adro\u00adzovej i Ivana Pe\u00adtrova.</p><p>Na podstawie: <a href="' + doc + '">Tekst oryginalny</a></p>';
+      return readPage('<article><meta property="article:published_time" content="2026-12-0' + (candidate.url === doc ? "1" : "2") + 'T10:00:00Z">' + html + '</article>', candidate.url, candidate);
+    },
+    brightSearch: async (_q, _c, window, _limit, count) => { count(); dates.push(window.through!); return { hits: [{ url: doc, title: "Transcript of Morozova and Petrov" }], failures: 0 }; },
+    tavily: async (query, window) => query.includes('"papers.example.org"')
+      ? (dates.push(window.through!), [{ url: translation, title: "Lokalna perspektywa", excerpt: "Rozmowa Eleny Morozovej i Ivana Petrova." }])
+      : [{ url: root, title: "Elena Morozova and Ivan Petrov" }],
+  });
+  equal(dates, ["2026-12-01", "2026-12-03"]);
+  const a = result.entries.find(e => e.url === translation), b = result.entries.find(e => e.url === doc);
+  ok(a && b && result.provenance?.edges.some(e => e.fromId === a.id && e.toId === b.id && e.basis === "attribution" && e.evidence.includes("Na podstawie")));
+});
+
+Deno.test("an explicitly linked missing document is recovered even with an uninformative link label", async () => {
+  const root = "https://weekly.example.org/story", original = "https://library.example.org/source-page";
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async candidate => candidate.url === root
+      ? readPage('<article><h1>' + task + '</h1><p>' + task + ' appeared <a href="' + original + '">here</a>.</p></article>', root, candidate)
+      : metadataPage(candidate, "unavailable"),
+    reserveRead: async (candidate, old, _deadline, _session, _save, _through, _from, context) => {
+      if (candidate.url !== original) return old;
+      equal(context?.cited, true);
+      return { ...readPage('<article><h1>' + task + '</h1><p>Published document on the summit transcript.</p></article>', original, candidate),
+        published: "2026-12-01T08:00:00Z", accessProof: { method: "archive", capturedAt: "2026-12-05T12:00:00Z", checkedAt: "2026-12-11T10:00:00Z", url: "https://web.archive.org/web/20261205120000/" + original } };
+    },
+  });
+  ok(result.entries.some(e => e.url === original && e.accessProof?.method === "archive" && e.published?.startsWith("2026-12-01")));
+});

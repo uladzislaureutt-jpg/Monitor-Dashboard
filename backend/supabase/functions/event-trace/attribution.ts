@@ -20,7 +20,7 @@ export function isShareLink(value: string) {
 export function directAttribution(context: string, label: string): boolean {
   const offset = context.toLocaleLowerCase().indexOf(label.toLocaleLowerCase()); if (offset < 0) return false;
   const before = context.slice(Math.max(0, offset - 100), offset), after = context.slice(offset + label.length, offset + label.length + 80);
-  return /(?:источник\s*:|крыніца\s*:|джерело\s*:|źródło\s*:|source\s*:|according to|reported by|first reported by|citing|по данным|по сообщению|со ссылкой на|как сообщает|как пишет|як паведамляе|паводле|selon|d[’']après|według|laut|seg[uú]n|secondo|за даними|据)\s*[«“"']?\s*$/iu.test(before) ||
+  return /(?:источник\s*:|крыніца\s*:|джерело\s*:|źródło\s*:|na podstawie\s*:|based on\s*:|source\s*:|according to|reported by|first reported by|citing|по данным|по сообщению|со ссылкой на|как сообщает|как пишет|як паведамляе|паводле|selon|d[’']après|według|laut|seg[uú]n|secondo|за даними|据)\s*[«“"']?\s*$/iu.test(before) ||
     /(?:приводит|сообщает|пишет|опубликовал[аи]?)\s+(?:[\p{Ll}-]+\s+){0,2}(?:портал|издание|агентство|телеканал|газета|газетой|редакция|корреспондент)\s+[«“"']?\s*$/iu.test(before) ||
     /^\s*[»”"']?\s*[,—–-]?\s*(?:сообщил[аи]?|сообщает|пишет|паведаміў|reports?\b|reported\b|revealed\b|a rapporté|berichtet|poinformowa[łl]|によると|报道)/iu.test(after) ||
     /^(?:source|источник|крыніца|сообщает|revealed|reported|published|original source)$/iu.test(label);
