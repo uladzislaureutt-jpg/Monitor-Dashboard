@@ -10,6 +10,37 @@ export function githubPublications(bytes:Uint8Array){
  if(!file)throw new Error('publications_missing');
  return strFromU8(file).split('\n').filter(Boolean).map(line=>JSON.parse(line));
 }
+
+type IndexRow={url:string;document_id:string;content_level:string};
+export function matchingCompactArtifact(bundle:any,list:any[]){
+ const number=/^dashboard-bundle-l-monitor-(\d+)$/.exec(String(bundle.name))?.[1];
+ if(!number||!Number.isSafeInteger(bundle.workflow_run?.id))return undefined;
+ return list.filter(x=>!x.expired&&x.name==='dashboard-index-l-monitor-'+number
+  &&x.workflow_run?.id===bundle.workflow_run.id&&Number.isSafeInteger(x.id)&&x.id>bundle.id
+  &&Number.isFinite(x.size_in_bytes)&&x.size_in_bytes>0&&x.size_in_bytes<2000000)
+  .sort((a,b)=>b.id-a.id)[0];
+}
+export function compactGithubRows(bytes:Uint8Array,bundle:any):IndexRow[]{
+ if(bytes.length>=2000000)throw new Error('compact_archive_size');
+ const files=unzipSync(bytes,{filter:f=>f.name==='index.json'&&f.originalSize<2000000});
+ if(!files['index.json'])throw new Error('compact_index_missing');
+ const data=JSON.parse(strFromU8(files['index.json']));
+ const number=Number(/^dashboard-bundle-l-monitor-(\d+)$/.exec(String(bundle.name))?.[1]);
+ if(!Number.isSafeInteger(number)||number<=0||!Number.isSafeInteger(bundle.id)||data.schema_version!==1
+   ||data.monitor_key!=='lukashenko'||data.run_number!==number||data.bundle_artifact_id!==bundle.id
+   ||!Array.isArray(data.rows)||data.rows.length>20000||data.row_count!==data.rows.length
+   ||data.rows.some((r:any)=>!r||typeof r.url!=='string'||typeof r.document_id!=='string'||typeof r.content_level!=='string'))
+  throw new Error('compact_index_contract');
+ return data.rows;
+}
+async function downloadArtifact(a:any,headers:Record<string,string>,limit:number){
+ if(a.size_in_bytes>limit)throw new Error('archive_size_limit');
+ const r=await fetch(a.archive_download_url,{headers,signal:AbortSignal.timeout(20000)});
+ if(!r.ok)throw new Error('download_'+r.status);
+ const bytes=new Uint8Array(await r.arrayBuffer());
+ if(bytes.length>limit)throw new Error('archive_size_limit');
+ return bytes;
+}
 async function registerKnown(rt:Runtime,rows:any[]){
  const safe=[];for(const row of rows.slice(0,1000)){try{
   const url=urlKey(String(row.url||row.canonical_url||''));const uid=String(row.document_uid||row.document_id||'');
@@ -54,12 +85,17 @@ export async function indexGithub(rt:Runtime){
  const artifacts=list.filter((a:any)=>!a.expired&&/^dashboard-bundle-l-monitor-\d+$/.test(a.name)).sort((a:any,b:any)=>b.id-a.id).slice(0,3);
  let indexed=0;const warnings=[];
  for(const a of artifacts){if(seen.has(a.id))continue;try{
-  if(a.size_in_bytes>12000000)throw new Error('archive_size_limit');
-  const r=await fetch(a.archive_download_url,{headers,signal:AbortSignal.timeout(20000)});if(!r.ok)throw new Error('download_'+r.status);
-  const bytes=new Uint8Array(await r.arrayBuffer());if(bytes.length>12000000)throw new Error('archive_size_limit');
-  const rows=githubPublications(bytes);
-  if(rows.some(r=>r.monitor_key!=='lukashenko'))throw new Error('unexpected_monitor');
-  for(let i=0;i<rows.length;i+=200)indexed+=await registerKnown(rt,rows.slice(i,i+200).map(r=>({url:r.publication.url,document_id:r.document_id,content_level:r.provenance?.content_level||'METADATA'})));
+  let rows:IndexRow[]|undefined;
+  const compact=matchingCompactArtifact(a,list);
+  if(compact){try{
+   rows=compactGithubRows(await downloadArtifact(compact,headers,2000000),a);
+  }catch(error){warnings.push('GitHub-индекс: резерв ZIP для '+a.name+' ('+(error instanceof Error?error.message.slice(0,80):'error')+')');}}
+  if(rows===undefined){
+   const publications=githubPublications(await downloadArtifact(a,headers,12000000));
+   if(publications.some(r=>r.monitor_key!=='lukashenko'))throw new Error('unexpected_monitor');
+   rows=publications.map(r=>({url:r.publication.url,document_id:r.document_id,content_level:r.provenance?.content_level||'METADATA'}));
+  }
+  for(let i=0;i<rows.length;i+=200)indexed+=await registerKnown(rt,rows.slice(i,i+200));
   seen.add(a.id);
  }catch(error){warnings.push('GitHub-индекс: '+a.name+' ('+(error instanceof Error?error.message.slice(0,100):'error')+')');}}
  await saveState(rt,'github_index',{artifacts:[...seen].slice(-200),indexed_last:indexed});return {indexed,warnings};
