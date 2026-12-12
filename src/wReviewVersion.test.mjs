@@ -13,5 +13,6 @@ test("Windows title, displayed version, installer and npm packages use same vers
   assert.equal(pkg.version,lock.packages[""].version);
   assert.equal(pkg.version,cfg.version);
   assert.equal(pkg.version,match[1]);
-  assert.equal(cfg.app.windows[0].title,"Monitor "+cfg.version);
+  assert.equal(cfg.app.windows[0].title,"Monitor");
+  assert.match(read("../src-tauri/src/lib.rs"), /window\.set_title\(&format!\("Monitor \{\}", app\.package_info\(\)\.version\)\)/);
 });
