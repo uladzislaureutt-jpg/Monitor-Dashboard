@@ -294,5 +294,48 @@ Deno.test("an explicitly linked missing document is recovered even with an uninf
         published: "2026-12-01T08:00:00Z", accessProof: { method: "archive", capturedAt: "2026-12-05T12:00:00Z", checkedAt: "2026-12-11T10:00:00Z", url: "https://web.archive.org/web/20261205120000/" + original } };
     },
   });
+  equal(result.diagnostics?.rejected.some(row => row.url === original), false);
   ok(result.entries.some(e => e.url === original && e.accessProof?.method === "archive" && e.published?.startsWith("2026-12-01")));
+});
+
+Deno.test("an early hit found at the parse limit retains its translation search on continuation", async () => {
+  const root = "https://desk.example.org/story";
+  const doc = "https://documents.example.org/Morozova-and-Petrov-transcript";
+  const title = "Опубликована стенограмма разговора Морозовой и Петрова";
+  const seed = readPage('<article><h1>' + title + '</h1><p>Текст появился в польских изданиях.</p></article>', root, { url: root });
+  const queries: string[] = [];
+  const request = { ...input, task: root };
+  const providers: NonNullable<Parameters<typeof trace>[2]> = {
+    ...adapters,
+    eventModel: async () => ({ queries: ["Morozova Petrov meeting", "Morozova Petrov talks", "Morozova Petrov summit"] }),
+    openArticle: async (candidate, _deadline, budget) => {
+      if (candidate.url === root) {
+        return { ...seed, published: "2026-12-02T04:00:00Z", sourceMentions: [
+          { name: "Harbor Post", evidence: "According to Harbor Post" },
+          { name: "North Daily", evidence: "According to North Daily" },
+        ] };
+      }
+      if (candidate.url === doc) return { ...seed, url: doc, access: "readable", published: "2026-12-01T07:00:00Z" };
+      budget?.record(600);
+      return metadataPage(candidate);
+    },
+    tavily: async query => {
+      queries.push(query);
+      if (query.startsWith("Harbor Post")) return [];
+      if (query.startsWith("North Daily")) return [{ url: "https://north.example.org/article" }];
+      return [{ url: root, title: "Elena Morozova and Ivan Petrov discussed the summit" }];
+    },
+    brightSearch: async (_queries, _country, _window, _limit, count) => {
+      count();
+      return { hits: [{ url: doc, title: "Morozova and Petrov transcript" }], failures: 0 };
+    },
+  };
+  const first = await trace(request, async () => {}, providers);
+  ok(first.continuation?.available);
+  equal(queries.length, 4);
+  const second = await trace(request, async () => {}, providers, undefined, first._session);
+  equal(queries.filter(q => q.includes('"documents.example.org"')).length, 1);
+  ok(second.entries.some(entry => entry.url === doc));
+  equal(second.diagnostics?.queries.filter(q => q.provider === "bright" && q.query.includes("transkrypcja")).length, 1);
+  ok(second.search.brightData <= 2);
 });

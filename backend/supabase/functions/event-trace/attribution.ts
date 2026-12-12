@@ -95,6 +95,17 @@ export function sourceIdentity(mention: SourceMention, page: { publisher: string
   return exact || full || reporter ? clean(identity, 200) : null;
 }
 
+// The label can be just "Telegram". Only an explicit possessive byline
+// immediately next to that label identifies the author of the linked post.
+export function telegramByline(label: string, evidence: string) {
+  if (!/^(?:telegram|телеграм)(?:[- ]канал[ае]?)?$/iu.test(label)) return null;
+  const offset = evidence.indexOf(label);
+  if (offset < 0 || evidence.lastIndexOf(label) !== offset) return null;
+  const before = evidence.slice(0, offset);
+  const match = before.match(/(?:^|[\s,«“])([\p{Lu}][\p{Ll}’'-]+(?:\s+[\p{Lu}][\p{Ll}’'-]+){0,2})\s+в\s+(?:сво[её]м|личном)\s+$/u);
+  return match?.[1].replace(/^(?:Вчера|Сегодня|Ранее|Позже|Затем|Утром|Вечером)\s+/u, "") ?? null;
+}
+
 export function hasSharedPassage(first: string, second: string) {
   const a = identityWords(first), b = identityWords(second);
   if (a.length < 14 || b.length < 14) return false;

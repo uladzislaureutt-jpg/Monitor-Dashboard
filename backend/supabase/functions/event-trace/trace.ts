@@ -1,4 +1,4 @@
-import { hasSharedPassage, provenanceGraph, sourceIdentity, type SourceMention, type UnresolvedSource } from "./attribution.ts";
+import { hasSharedPassage, provenanceGraph, sourceIdentity, telegramByline, type SourceMention, type UnresolvedSource } from "./attribution.ts";
 import { MAX_PAGES, candidateUrl, isPublicationUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, telegramChannelKey, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
 import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily, translateQuery } from "./providers.ts";
 import { attributedSummary, channelSearchTerm, conflictsWithPlace, internationalNames, matchesChannelName, matchesEvent, sourceStatements, topicStems } from "./safety.ts";
@@ -159,6 +159,7 @@ export async function trace(input: TraceInput,
   let lastSavedChecked = 0;
   let lastSavedAt = Date.now();
   let coverageDone = false;
+  let awaitingRegionalPage = false;
   let sourceRevision = 0;
   let collectedRevision = -1;
   const passageCache = new WeakMap<Page, WeakMap<Page, boolean>>();
@@ -330,6 +331,12 @@ export async function trace(input: TraceInput,
   }
   function remember(requested: string, page: Page) {
     const key = keyOf(page.url);
+    if (page.access !== "metadata" && session.diagnostics.rejected.length) {
+      session.diagnostics.rejected = session.diagnostics.rejected.filter(row => {
+        const rejectedKey = keyOf(row.url);
+        return rejectedKey !== requested && rejectedKey !== key;
+      });
+    }
     rejectedLinks.delete(requested);
     rejectedLinks.delete(key);
     unmatched.delete(requested);
@@ -446,9 +453,19 @@ export async function trace(input: TraceInput,
       const from = pages.get(source.from)!;
       const identity = (page: Page) => sourceIdentity(source.mention, page) || from.links.filter(link => link.kind === "channel" &&
         telegramChannelKey(link.url) === telegramPostKey(page.url)?.split("/")[0] && sourceIdentity(source.mention, { publisher: link.evidence || "", url: link.url }))
-        .map(link => `Telegram · ${link.url} · ${link.evidence}`).join("; ") || [...pages.values()].flatMap(referrer => referrer.links.filter(link =>
-          (link.kind === "citation" || link.kind === "source_link") && keyOf(link.url) === keyOf(page.url) &&
-          sourceIdentity(source.mention, { publisher: link.label, url: link.url })).map(link => `${referrer.publisher} · ${referrer.url} · ${link.label}`)).join("; ") || null;
+        .map(link => `Telegram · ${link.url} · ${link.evidence}`).join("; ") || [...pages.values()].flatMap(referrer => referrer.links.flatMap(link => {
+          if ((link.kind !== "citation" && link.kind !== "source_link") || keyOf(link.url) !== keyOf(page.url)) return [];
+          if (sourceIdentity(source.mention, { publisher: link.label, url: link.url })) {
+            return [referrer.publisher + " · " + referrer.url + " · " + link.label];
+          }
+          if (!telegramPostKey(link.url) || !link.evidence || !sharedPassage(from, page)) return [];
+          const author = telegramByline(link.label, link.evidence);
+          if (!author) return [];
+          // A complete byline must match the given name too, even for a reporter.
+          const mention = author.includes(" ") ? { ...source.mention, evidence: "" } : source.mention;
+          if (!sourceIdentity(mention, { publisher: author, url: link.url })) return [];
+          return [referrer.publisher + " · " + referrer.url + " · " + link.evidence];
+        })).join("; ") || null;
       let candidates = [...new Map([...inspected.values()].filter(page => page.access !== "metadata" && keyOf(page.url) !== source.from &&
         isPublicationUrl(page.url) && identity(page) && pageMatches(page, true)).map(page => [keyOf(page.url), page])).values()];
       if (candidates.length > 1) {
@@ -496,7 +513,7 @@ export async function trace(input: TraceInput,
       }
       const task = [...named.values()].find(source => !source.target && !source.attempted);
       if (!resolveNames || (!coverageDone && seen.size >= 7)) break;
-      if (task && search.tavily < (coverageDone ? tavilyLimit : tavilyLimit - 3)) {
+      if (task && search.tavily < (coverageDone ? tavilyLimit - Number(awaitingRegionalPage) : tavilyLimit - 3)) {
         task.attempted = true;
         sourceRevision++;
         const aliases = [...named.values()].map(source => source.mention).filter(mention =>
@@ -698,7 +715,12 @@ export async function trace(input: TraceInput,
       }));
       if (regional.some(group => group.failures)) warnings.add("bright_unavailable");
       variants = [...new Set([...variants, names])];
-      await open(rankSearch(interleave(regional.map(group => group.hits)), topic, variants, null, true), 3);
+      const ranked = rankSearch(interleave(regional.map(group => group.hits)), topic, variants, null, true);
+      await open(ranked, 3);
+      // A link found at the end of the pass still needs a publisher read before
+      // we can use its host in the translation query. Retain the slot across passes.
+      awaitingRegionalPage = Boolean(reserveRegional && session.pass < 3 && warnings.has("deadline") &&
+        ranked.slice(0, 3).some(hit => !session.pages[keyOf(hit.url)]));
       // A dated source may describe translations published on its own day.
       // Search for that coverage in the full operator window using a source we actually read.
       if (reserveRegional) {
@@ -717,7 +739,7 @@ export async function trace(input: TraceInput,
     }
   }
   const fallbackQuery = [...unique.values()][generalQueries.length];
-  if (reserveRegional && !regionalFollowup && fallbackQuery && generalQueries.length < 3) {
+  if (reserveRegional && !awaitingRegionalPage && !regionalFollowup && fallbackQuery && generalQueries.length < 3) {
     matches.push(await searchTavily(fallbackQuery));
   }
   await open(rankSearch(interleave(matches), topic, variants, country), 8);
@@ -731,7 +753,7 @@ export async function trace(input: TraceInput,
   await expandSources(true);
   await checkpoint("sources", snapshot());
   await recoverSources();
-  if ((!tracedKnownLinks() || coverage() < 3) && base && deadline - Date.now() > 13_000 && seen.size < MAX_PAGES && parseBudget.allow()) {
+  if (!awaitingRegionalPage && (!tracedKnownLinks() || coverage() < 3) && base && deadline - Date.now() > 13_000 && seen.size < MAX_PAGES && parseBudget.allow()) {
     const unresolved = snapshot().provenance?.unresolved.find(source => source.reason !== "unnamed" && (source.name || source.url));
     const focused = plain([unresolved?.name, unresolved?.url, compactQuery(base), "original source"].filter(Boolean).join(" "), 280);
     await open(rankSearch(await searchTavily(focused), topic, variants, country), 2);
