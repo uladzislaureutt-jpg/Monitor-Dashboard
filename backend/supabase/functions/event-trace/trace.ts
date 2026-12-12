@@ -1,3 +1,4 @@
+import { publisherSearch } from "./feeds.ts";
 import { hasSharedPassage, provenanceGraph, sourceIdentity, telegramByline, type SourceMention, type UnresolvedSource } from "./attribution.ts";
 import { MAX_PAGES, candidateUrl, isPublicationUrl, metadataPage, plain, publicArticleUrl, publicSourceUrl, telegramChannelKey, telegramPostKey, timeline, urlKey, type Candidate, type Page, type TraceResult, type Window } from "./core.ts";
 import { brightSearch, cloudflareConfigured, eventModel, openArticle, tavily, translateQuery } from "./providers.ts";
@@ -12,9 +13,9 @@ export type TraceStage = "search" | "sources" | "reserve" | "summary";
 
 const attributed = { ru: "первоисточник официальное сообщение кто сообщил", be: "першакрыніца афіцыйнае паведамленне хто паведаміў" };
 
-const providers = { tavily, openArticle, brightSearch, cloudflareConfigured, eventModel, translateQuery, newscatcherConfigured, newscatcherPage };
-type Adapters = Omit<typeof providers, "newscatcherConfigured" | "newscatcherPage" | "translateQuery"> &
-  Partial<Pick<typeof providers, "newscatcherConfigured" | "newscatcherPage" | "translateQuery">> & { reserveRead?: typeof reserveRead };
+const providers = { publisherSearch, tavily, openArticle, brightSearch, cloudflareConfigured, eventModel, translateQuery, newscatcherConfigured, newscatcherPage };
+type Adapters = Omit<typeof providers, "newscatcherConfigured" | "newscatcherPage" | "translateQuery" | "publisherSearch"> &
+  Partial<Pick<typeof providers, "newscatcherConfigured" | "newscatcherPage" | "translateQuery" | "publisherSearch">> & { reserveRead?: typeof reserveRead };
 
 export { matchesEvent } from "./safety.ts";
 
@@ -155,7 +156,7 @@ export async function trace(input: TraceInput,
     allowReadability: () => parseMillis < 250,
     record: (milliseconds: number) => { parseMillis += milliseconds; },
   };
-  type InputCandidate = Candidate & { linked?: boolean; referenced?: boolean; supplied?: boolean; indexed?: boolean; searchedSource?: boolean };
+  type InputCandidate = Candidate & { linked?: boolean; referenced?: boolean; supplied?: boolean; indexed?: boolean; publisherIndex?: boolean; searchedSource?: boolean };
   let lastSavedChecked = 0;
   let lastSavedAt = Date.now();
   let coverageDone = false;
@@ -419,7 +420,9 @@ export async function trace(input: TraceInput,
           rejectedLinks.add(requested); return;
         }
         if (!candidate.supplied && !candidate.linked && (page.access === "metadata" || !page.excerpt)) { rejected(candidate.url, "unavailable"); return; }
-        if (candidate.supplied || (isPublicationUrl(page.url) && pageMatches(page, candidate.referenced || candidate.linked)) || (candidate.linked && page.access === "metadata")) remember(requested, page);
+        const attributedIndexHit = candidate.publisherIndex && page.access === "readable" && Boolean(page.published) &&
+          page.links.some(link => link.kind === "citation" && matchesEvent(new URL(link.url).pathname.replace(/[-_]/g, " "), "", topic, variants));
+        if (candidate.supplied || (isPublicationUrl(page.url) && pageMatches(page, candidate.referenced || candidate.linked || attributedIndexHit)) || (candidate.linked && page.access === "metadata")) remember(requested, page);
         else { unmatched.set(requested, page); rejectedLinks.add(requested); rejected(candidate.url, "event_mismatch"); }
       }));
     }
@@ -692,7 +695,8 @@ export async function trace(input: TraceInput,
     const normalized = query.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
     if (!unique.has(normalized)) unique.set(normalized, query);
   }
-  const earlier = earlyMarkets(pages.values(), input.window);
+  const circulation = earlyMarkets(pages.values(), input.window, true);
+  const earlier = circulation && circulation.dates.from <= circulation.dates.through ? circulation : null;
   const remainingQueries = Math.max(0, tavilyLimit - search.tavily);
   const reserveRegional = earlier && remainingQueries >= 2 ? 1 : 0;
   const generalQueries = [...unique.values()].slice(0, Math.min(3, remainingQueries - reserveRegional));
@@ -700,11 +704,18 @@ export async function trace(input: TraceInput,
   const matches = await Promise.all(generalQueries.map(query => searchTavily(query)));
   coverageDone = true;
   let regionalFollowup = "";
-  if (earlier && deadline - Date.now() > 10000) {
-    const participants = internationalNames(topic, matches.flat().map(row => [row.title, row.excerpt].filter(Boolean).join(". ")));
+  if (circulation && (earlier || actual.publisherSearch) && deadline - Date.now() > 10000) {
+    const observed = internationalNames(topic, matches.flat().map(row => [row.title, row.excerpt].filter(Boolean).join(". ")));
+    const participants = observed.length ? observed : internationalNames(topic, variants);
     if (participants.length) {
       const names = participants.join(" ");
-      const regional = await Promise.all(earlier.markets.map(async market => {
+      variants = [...new Set([...variants, names])];
+      const domesticDay = seed && /\.ru$/i.test(new URL(seed.url).hostname) && insideWindow(circulation.day) ? circulation.day : null;
+      const codes = circulation.markets.map(m => m.code);
+      const local = actual.publisherSearch;
+      const indexes = local ? once(session, "publisher-indexes", saveJournal, () =>
+        local(codes, names, domesticDay, input.window, title => matchesEvent(title, "", topic, variants), deadline)).catch(() => []) : [];
+      const regional = earlier ? await Promise.all(earlier.markets.map(async market => {
         const query = earlier.transcript ? names + " " + market.transcript : names;
         const result = await adapters.brightSearch([query], market.code, earlier.dates, deadline, () => { search.brightData++; });
         const sent = session.diagnostics.queries.some(log => log.provider === "bright" && log.query === query && log.from === earlier.dates.from &&
@@ -712,9 +723,14 @@ export async function trace(input: TraceInput,
         const language = market.code === "gb" || market.code === "us" ? "en" : market.code;
         if (sent && !session.diagnostics.languages.includes(language)) session.diagnostics.languages.push(language);
         return result;
-      }));
+      })) : [];
       if (regional.some(group => group.failures)) warnings.add("bright_unavailable");
-      variants = [...new Set([...variants, names])];
+      const leads = await indexes;
+      if (leads.length) {
+        // Read the publisher and its explicit sources before filling the pass with broad results.
+        await open(leads.map(url => ({ url, indexed: true, publisherIndex: true })), 3);
+        await expandSources(false);
+      }
       const ranked = rankSearch(interleave(regional.map(group => group.hits)), topic, variants, null, true);
       await open(ranked, 3);
       // A link found at the end of the pass still needs a publisher read before
@@ -723,7 +739,7 @@ export async function trace(input: TraceInput,
         ranked.slice(0, 3).some(hit => !session.pages[keyOf(hit.url)]));
       // A dated source may describe translations published on its own day.
       // Search for that coverage in the full operator window using a source we actually read.
-      if (reserveRegional) {
+      if (earlier && reserveRegional) {
         for (const [index, group] of regional.entries()) {
           const document = group.hits.map(hit => candidateUrl(hit.url))
             .map(url => url ? pages.get(resolved.get(keyOf(url)) || keyOf(url)) : undefined)

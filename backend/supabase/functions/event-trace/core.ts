@@ -354,12 +354,12 @@ export function readPage(markup: string, fetchedUrl: string, candidate: Candidat
       .slice(0, 100).map((_, node) => plain($(node).text(), 180)).get()
       .map((text) => /^пятница,|^понедельник,|^вторник,|^среда,|^четверг,|^суббота,|^воскресенье,/iu.test(text)
         ? numericByline(text, host) : null).find(Boolean) : null);
-  const metaPublished = [schema?.datePublished, meta("article:published_time"), meta("datePublished"),
+  const metaPublished = [schema?.datePublished, meta("article:published_time"), meta("og:article:published_time"), meta("datePublished"),
     body.find('time[itemprop="datePublished"]').first().attr("datetime")].map(publicationDate).find(Boolean);
   const visiblePublished = byline || dateLabels.map((text) => visibleDate(text, "published")).find(Boolean);
   const published = visiblePublished && visiblePublished.length > 10 ? visiblePublished : metaPublished ?? visiblePublished ?? null;
   const publishedFrom = published ? published === visiblePublished ? "Подпись в статье" : "Метаданные статьи" : undefined;
-  const metaUpdated = [schema?.dateModified, meta("article:modified_time"), meta("dateModified"),
+  const metaUpdated = [schema?.dateModified, meta("article:modified_time"), meta("og:article:modified_time"), meta("dateModified"),
     body.find('time[itemprop="dateModified"]').first().attr("datetime")].map(publicationDate).find(Boolean);
   const updated = metaUpdated ?? dateLabels.map((text) => visibleDate(text, "updated")).find(Boolean) ?? null;
   const paragraphs = body.find("h2,h3,h4,h5,p").slice(0, 120).map((_, element) => plain($(element).text(), 2400)).get();

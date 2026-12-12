@@ -72,3 +72,49 @@ for (const noReply of [false, true]) Deno.test("the exact publisher feed survive
     ok(requests[1].includes("application/rss+xml"));
   } finally { Object.assign(Deno, saved); }
 });
+
+Deno.test("regional searches isolate failures, keep Minsk dates and reject third-party links", async () => {
+  const { publisherSearch } = await import("./feeds.ts");
+  const queries: string[] = [];
+  const result = await publisherSearch(["pl","de","fr"], "Novak Müller", "2026-12-03",
+    { from: "2026-12-03", through: "2026-12-03" }, t => t === "Port opens", Date.now() + 15000, async index => {
+      queries.push(index.href);
+      if (index.hostname.endsWith(".de")) throw Error("timeout");
+      if (index.hostname.endsWith(".ru")) return '<article data-article-title="Other" data-article-url="/doc/1"></article>' +
+        '<article data-article-title="Port opens" data-article-url="/doc/2"></article>';
+      equal(index.searchParams.get("s"), "Novak Müller");
+      const midnight = "Wed, 02 Dec 2026 21:00:00 GMT";
+      return rss(item("/prior") + item("https://external.example.org/foreign", midnight) +
+        item("/undated", "unknown") + item("/in-range", midnight) + item("/another", midnight));
+    });
+  equal(queries.length, 3);
+  equal(result, ["https://wolnemedia.net/in-range", "https://www.kommersant.ru/doc/2"]);
+});
+
+Deno.test("archived blog distinguishes publication from modification with prefixed Open Graph dates", async () => {
+  const { readPage } = await import("./core.ts");
+  const page = readPage('<meta property="og:article:published_time" content="2026-10-04T12:23:00+02:00">' +
+    '<meta property="og:article:modified_time" content="2026-10-04T13:23:00+02:00">' +
+    '<script type="application/ld+json">{"@type":"BlogPosting","author":{"name":"Ana Santos"}}</script>' +
+    '<article><h1>Port opens</h1><p>New timetable</p></article>', url, { url });
+  equal([page.published,page.updated,page.publicationKind,page.authors], ["2026-10-04T10:23:00.000Z","2026-10-04T11:23:00.000Z","blog",["Ana Santos"]]);
+});
+
+Deno.test("HTTP archive entities support split gzip and limit decoded bytes", async () => {
+  const { readReply } = await import("./transport.ts");
+  const { gzipSync } = await import("node:zlib");
+  function reply(body: string, encoding: string) {
+    const bytes = gzipSync(body);
+    const parts = [new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n" + encoding +
+      "Content-Length: " + bytes.length + "\r\n\r\n"), bytes.slice(0, 1), bytes.slice(1)];
+    return readReply({ read: async buffer => {
+      const next = parts.shift(); if (!next) return null;
+      buffer.set(next); return next.length;
+    } }, { phase: "headers" });
+  }
+  equal((await reply("actualité", "")).html, "actualité");
+  equal((await reply("actualités", "Content-Encoding: gzip\r\n")).html, "actualités");
+  let failed = false;
+  try { await reply("x".repeat(610000), ""); } catch { failed = true; }
+  ok(failed);
+});

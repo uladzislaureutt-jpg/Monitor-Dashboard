@@ -339,3 +339,28 @@ Deno.test("an early hit found at the parse limit retains its translation search 
   equal(second.diagnostics?.queries.filter(q => q.provider === "bright" && q.query.includes("transkrypcja")).length, 1);
   ok(second.search.brightData <= 2);
 });
+
+Deno.test("single-day regional circulation verifies a neutral headline and follows its citation without a web hit", async () => {
+  const root = "https://desk.example.ru/story", report = "https://journal.example.org/new-rules";
+  const original = "https://office.example.org/Morozova-and-Petrov-declaration";
+  const day = "2026-12-02", published = day + "T12:10:00Z";
+  const seed = { ...readPage("<article><h1>Заявление Морозовой и Петрова</h1><p>О встрече написали польские издания.</p></article>", root, {url:root}), published };
+  const checked: string[] = [];
+  const result = await trace({ ...input, task: root, window: { from: day, through: day } }, async () => {}, {
+    ...adapters, eventModel: async () => ({ queries: ["Elena Morozova and Ivan Petrov declaration"] }),
+    publisherSearch: async (markets, names, date) => {
+      equal([markets, names, date], [["pl"], "Morozova Petrov", day]);
+      checked.push(names); return [report, "https://journal.example.org/unrelated"];
+    },
+    openArticle: async c => {
+      if (c.url === root) return seed;
+      const text = c.url.endsWith("unrelated") ? "A new timetable was issued." : "Morozova and Petrov met.";
+      return { ...seed, url: c.url, title: c.url === original ? "Morozova and Petrov declaration" : "New rules",
+        text, excerpt: text, access: "readable", links: c.url === original ? [] :
+          [{url:original,kind:"citation",label:"Office",evidence:"According to the office"}] };
+    },
+  });
+  equal(checked, ["Morozova Petrov"]);
+  equal(result.entries.map(e => e.url).sort(), [root, report, original].sort());
+  ok(result.provenance?.edges.some(edge => edge.basis === "attribution"));
+});
