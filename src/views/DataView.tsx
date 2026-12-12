@@ -6,7 +6,6 @@ import { LNewsAssistant } from "../components/LNewsAssistant";
 import { desktopApi } from "../api";
 import { WorldSourceCatalog } from "../components/WorldSourceCatalog";
 import { WorldBudgetPanel } from "../components/WorldBudgetPanel";
-import { SupabaseBillingPanel } from "../components/SupabaseBillingPanel";
 import { AdminNotebook } from "../components/AdminNotebook";
 import { adminAccessAction, getAdminSnapshot, loadWorkroomConfig, loadWorkroomSession, publishDashboardFallback } from "../workroom";
 
@@ -160,7 +159,6 @@ export function DataView({
         </> : <p className="muted">{be ? "Даныя часова недаступныя." : "Данные временно недоступны."}</p>}
         <p className="muted">{be ? "Фактычныя квоты Egress і Logs Ingest правярайце ў Supabase → Usage." : "Фактические квоты Egress и Logs Ingest проверяйте в Supabase → Usage."}</p>
       </div>}
-      <SupabaseBillingPanel be={be} />
       {adminSnapshot && !adminSnapshot.presenceAvailable && <p className="muted">{be ? "Даныя пра наведванне часова недаступныя." : "Данные о посещениях временно недоступны."}</p>}
       <p className="muted">{be ? "Даты ўваходу і актыўнасці з’яўляюцца пасля абнаўлення праграмы ў карыстальніка; — азначае, што падзея яшчэ не зафіксаваная." : "Даты входа и активности появляются после обновления приложения у пользователя; — означает, что событие ещё не зафиксировано."}</p>
       <div className="admin-access-grid">
