@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
+use tauri::ipc::Channel;
 use tauri::async_runtime::Mutex;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -39,8 +40,16 @@ fn trusted_asset(version: &str, url: &str) -> bool {
         && url == format!("{RELEASE_ROOT}v{version}/Monitor_{version}_x64-setup.exe")
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    version: String,
+    downloaded: u64,
+    total: Option<u64>,
+}
+
 #[tauri::command]
-pub async fn prepare_monitor_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<UpdateStatus, String> {
+pub async fn prepare_monitor_update(app: AppHandle, state: State<'_, UpdateState>, progress: Channel<DownloadProgress>) -> Result<UpdateStatus, String> {
     if option_env!("MONITOR_UPDATER_ENABLED") != Some("1") {
         return Ok(status("disabled", None));
     }
@@ -63,10 +72,23 @@ pub async fn prepare_monitor_update(app: AppHandle, state: State<'_, UpdateState
     if !trusted_asset(&update.version, update.download_url.as_str()) {
         return Err("UPDATE_ASSET_NOT_ALLOWED".into());
     }
-    let bytes = update.download(|_, _| {}, || {}).await
+    let version = update.version.clone();
+    let mut downloaded = 0u64;
+    let mut last_sent = 0u64;
+    let mut last_percent = None;
+    let _ = progress.send(DownloadProgress { version: version.clone(), downloaded: 0, total: None });
+    let bytes = update.download(|chunk, total| {
+        downloaded = downloaded.saturating_add(chunk as u64);
+        let last_total = total.filter(|n| *n > 0);
+        let percent = last_total.map(|n| (downloaded.saturating_mul(100) / n).min(100));
+        if percent != last_percent || (percent.is_none() && downloaded.saturating_sub(last_sent) >= 262_144) {
+            last_percent = percent;
+            last_sent = downloaded;
+            let _ = progress.send(DownloadProgress { version: version.clone(), downloaded, total: last_total });
+        }
+    }, || {}).await
         .map_err(|_| "UPDATE_DOWNLOAD_OR_SIGNATURE_FAILED".to_string())?;
     // The plugin enforces the signature and version binding on download and again on install.
-    let version = update.version.clone();
     inner.prepared = Some(Prepared { update, bytes });
     inner.last_failed = false;
     Ok(status("ready", Some(version)))
