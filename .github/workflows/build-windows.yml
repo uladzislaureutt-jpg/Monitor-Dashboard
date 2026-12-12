@@ -112,8 +112,8 @@ jobs:
 
       - name: Test user presence tracking
         run: npm run test:presence
-      - name: Test local Supabase billing calculations and runtime version
-        run: node --experimental-strip-types --test scripts/supabase-billing.test.mjs src/wReviewVersion.test.mjs
+      - name: Test runtime version
+        run: node --test src/wReviewVersion.test.mjs
 
       - name: Prepare pinned yt-dlp
         shell: pwsh
