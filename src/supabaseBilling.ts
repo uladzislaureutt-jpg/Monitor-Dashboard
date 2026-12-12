@@ -27,8 +27,8 @@ export function summarizeDays(value: BillingDay[], today: string) {
   // Forecast is an extrapolated 30-day run rate, not the official bill.
   // Missing days are not zero. Require at least three actual complete days.
   const forecast = recent.length >= 3 ? {
-    egressGb: recent.reduce((s,r) => s+r.egressMb,0) / recent.length * 30 / 1000,
-    logsGb: recent.reduce((s,r) => s+r.logsMb,0) / recent.length * 30 / 1000
+    egressGb: recent.reduce((s,r) => s+r.egressMb,0) * 30 / (recent.length * 1000),
+    logsGb: recent.reduce((s,r) => s+r.logsMb,0) * 30 / (recent.length * 1000)
   } : null;
   return {last, recentCount:recent.length, forecast, stale:!last || Date.parse(last.date) < todayMs-dayMs};
 }
