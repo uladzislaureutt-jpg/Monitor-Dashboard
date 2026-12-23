@@ -7,6 +7,7 @@ import { useReportWorkspace } from "../reportWorkspace";
 import type { ReportDraftItem } from "../types";
 import { compressionReduction, exactCompressForProfile, type CompressionMode } from "../editorialCompression";
 import { aiCompress } from "../editorialAi";
+import { BankAiError, bankAiCompress, bankAiUsage, confirmBankAiApplication, fetchBankFullText, MAX_BANK_AI_APPLICATIONS, persistBankFullText } from "../bankEditorialAi";
 import { translateLArticle } from "../lTranslate";
 import { exactCompressionBasis, compressionDisplayBasis } from "../editorialWorkingText";
 
@@ -111,6 +112,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   const [bookmarkletOpen, setBookmarkletOpen] = useState(false);
   const [compressionMode, setCompressionMode] = useState<CompressionMode>("auto");
   const [aiBusy, setAiBusy] = useState(false);
+  const [fullTextBusy, setFullTextBusy] = useState(false);
   const [translationBusy, setTranslationBusy] = useState(false);
   const [translationStats,setTranslationStats] = useState<Record<string,Array<{at:string;prompt:number;completion:number;total:number;remaining:string|null}>>>(()=>{try{return JSON.parse(localStorage.getItem("l-translation-stats-v1")||"{\"qwen\":[],\"gemini\":[]}")}catch{return {qwen:[],gemini:[]}}});
   const todayTranslations = (provider:"qwen"|"gemini") => (translationStats[provider]||[]).filter(entry=>entry.at.slice(0,10)===new Date().toISOString().slice(0,10));
@@ -236,6 +238,13 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   useEffect(() => {
     let cancelled = false;
     if (isLMonitor || !active?.documentUid) { setAiRuns(0); return () => { cancelled = true; }; }
+    if (bank) {
+      setAiRuns(null);
+      bankAiUsage(active.documentUid)
+        .then(({ appliedCount }) => { if (!cancelled) setAiRuns(Math.max(0, Math.min(MAX_BANK_AI_APPLICATIONS, appliedCount))); })
+        .catch(() => { if (!cancelled) setAiRuns(0); });
+      return () => { cancelled = true; };
+    }
     setAiRuns(null);
     desktopApi.getSetting(aiCompressionRunsKey(active.documentUid))
       .then((value) => {
@@ -244,7 +253,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
       })
       .catch(() => { if (!cancelled) setAiRuns(0); });
     return () => { cancelled = true; };
-  }, [active?.documentUid, isLMonitor]);
+  }, [active?.documentUid, isLMonitor, bank]);
 
   function qualityLabel(item: ReportDraftItem) {
     if (item.sourceQuality === "full") return item.sourceOrigin === "manual" ? tx.manual : tx.full;
@@ -267,6 +276,42 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
     setStatus(tx.manualSaved);
   }
 
+  async function fetchSelectedFullText() {
+    if (!bank || !active || fullTextBusy) return;
+    const target = active;
+    if (!/^https?:\/\//i.test(target.url)) { setError(be ? "У публікацыі няма HTTP-спасылкі на арыгінал." : "У публикации нет HTTP-ссылки на оригинал."); return; }
+    if (target.sourceQuality === "full" && target.sourceOrigin !== "excerpt") { setStatus(be ? "Поўны тэкст ужо ёсць у рэдактары." : "Полный текст уже есть в редакторе."); return; }
+    setFullTextBusy(true); setError(""); setStatus(be ? "Атрыманне і вылучэнне тэксту з першакрыніцы…" : "Получение и извлечение текста из первоисточника…");
+    try {
+      const fetched = await fetchBankFullText(target.url);
+      report.applyFetchedFullText(target.documentUid, fetched.text, fetched.textStatus, {
+        textSource: fetched.textSource, textHash: fetched.textHash, retrievedAt: fetched.retrievedAt, textLength: fetched.textLength,
+      });
+      let central = "";
+      if (target.bankRunId && target.bankItemId && fetched.textHash) {
+        try {
+          const saved = await persistBankFullText({ runId: target.bankRunId, itemId: target.bankItemId, text: fetched.text, textStatus: fetched.textStatus, textSource: fetched.textSource, textLength: fetched.textLength, textHash: fetched.textHash, retrievedAt: fetched.retrievedAt });
+          central = saved.updated ? (be ? " Захавана ў выпуску." : " Сохранено в выпуске.") : "";
+        } catch (reason) {
+          const code = reason instanceof BankAiError ? reason.code : "";
+          central = code === "text_not_longer"
+            ? (be ? " У цэнтральным выпуску пакінуты большы стары тэкст; лакальна прымянецца новы." : " В центральном выпуске оставлен более длинный старый текст; локально применён новый.")
+            : (be ? " Лакальна захавана; цэнтральны выпуск не абноўлены." : " Локально сохранено; центральный выпуск не обновлён.");
+        }
+      }
+      setStatus((fetched.textStatus === "full"
+        ? (be ? `Поўны тэкст атрыманы з першакрыніцы: ${fetched.textLength.toLocaleString()} сімвалаў. Кампрэсія разблакіравана.` : `Полный текст получен из первоисточника: ${fetched.textLength.toLocaleString()} символов. Компрессия разблокирована.`)
+        : (be ? "Атрыманы толькі частковы тэкст. Ён захаваны з адпаведным статусам; можна ўставіць поўны тэкст уручную." : "Получен только частичный текст. Он сохранён с соответствующим статусом; можно вставить полный текст вручную.")) + central);
+    } catch (reason) {
+      const code = reason instanceof BankAiError ? reason.code : String(reason);
+      setStatus("");
+      if (code === "url_rejected" || code === "private_address" || code === "ipv6_not_allowed" || code === "url_not_allowed") setError(be ? "Адрас публікацыі адхілены праверкай бяспекі." : "Адрес публикации отклонён проверкой безопасности.");
+      else if (code === "source_http_error") setError(be ? "Першакрыніца не вернула старонку. Тэкст не зменены; даступна ручная ўстаўка." : "Первоисточник не вернул страницу. Текст не изменён; доступна ручная вставка.");
+      else if (code === "response_too_large") setError(be ? "Старонка перавишае бяспечны ліміт аб'ёму." : "Страница превышает безопасный лимит объёма.");
+      else setError(be ? "Не ўдалося аўтаматычна вылучыць тэкст. Тэкст не зменены; выкарыстайце ручную ўстаўку." : "Не удалось автоматически извлечь текст. Текст не изменён; используйте ручную вставку.");
+    } finally { setFullTextBusy(false); }
+  }
+
   async function translateSelectedArticle(provider:"qwen"|"gemini") {
     if (!isLMonitor || !active || translationBusy) return;
     setTranslationBusy(true); setError(""); setStatus("");
@@ -285,7 +330,11 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   function applyExactCompression() {
     if (!active || active.sourceQuality !== "full") return;
     const basis = exactCompressionBasis(active, isLMonitor ? "l" : "sep");
-    const result = exactCompressForProfile(basis, compressionMode, isLMonitor ? "l" : "sep");
+    const result = exactCompressForProfile(basis, compressionMode, isLMonitor ? "l" : "sep", bank);
+    if (result.reductionPct <= 0 || result.text.trim() === basis.trim()) {
+      setError(be ? "Exact не можа бяспечна скараціць гэты тэкст: не знойдзена дазволеных другарадных сказаў або дасягнуты мінімум аб'ёму. Зыходны тэкст не зменены." : "Exact не может безопасно сократить этот текст: не найдено допустимых второстепенных предложений или достигнут минимум объёма. Исходный текст не изменён.");
+      setStatus(""); return;
+    }
     report.applyExactText(active.documentUid, result.text, basis);
     setError("");
     setStatus(`${tx.exactDone} ${be ? "Скарачэнне" : "Сокращение"}: ${result.reductionPct}%.`);
@@ -299,6 +348,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   }
 
   async function applyAiCompression() {
+    if (bank) { await applyBankAiCompression(); return; }
     if (!active || active.sourceQuality !== "full" || aiBusy) return;
     const usedRuns = aiRuns ?? 0;
     if (usedRuns >= MAX_AI_COMPRESSION_RUNS) { setError(tx.aiLimitReached); return; }
@@ -318,6 +368,38 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
       else if (message.includes("compression_validation_failed")) setError(tx.aiValidation);
       else if (message.includes("AI_CLIENT_REJECTED_RANGE") || message.includes("AI_CLIENT_INVALID_RESULT")) setError(tx.aiRange);
       else setError(message);
+    } finally { setAiBusy(false); }
+  }
+
+  async function applyBankAiCompression() {
+    if (!active || active.sourceQuality !== "full" || aiBusy) return;
+    const target = active;
+    const usedRuns = aiRuns ?? 0;
+    if (usedRuns >= MAX_BANK_AI_APPLICATIONS) { setError(tx.aiLimitReached); return; }
+    setAiBusy(true); setError(""); setStatus("");
+    try {
+      const result = await bankAiCompress({ documentUid: target.documentUid, text: target.sourceText, mode: compressionMode, title: target.title, source: target.source });
+      if (compressionReduction(target.sourceText, result.compressedText) <= 0) throw new BankAiError("AI_CLIENT_INVALID_RESULT", 200);
+      // Apply first; only then confirm the successful AI application for the user limit.
+      report.updateText(target.documentUid, result.compressedText);
+      let applied = usedRuns;
+      let confirmed = true;
+      try { applied = (await confirmBankAiApplication({ documentUid: target.documentUid, attemptId: result.attemptId, resultSha256: result.resultSha256 })).appliedCount; }
+      catch { confirmed = false; setError(be ? "Тэкст скарочаны і прымянецца, але пацверджанне ўліку не атрымана. Паўтарыце праверку пазней." : "Текст сокращён и применён, но подтверждение учёта не получено. Повторите проверку позже."); }
+      setAiRuns(Math.max(0, Math.min(MAX_BANK_AI_APPLICATIONS, applied)));
+      const provider = result.provider === "cloudflare" ? "Cloudflare GPT-OSS 120B (резерв)" : "Groq GPT-OSS 120B";
+      setStatus(`${tx.aiDone} ${provider} · ${aiModeLabel(result.effectiveMode)} · ${be ? "скарачэнне" : "сокращение"} ${result.reductionPct}% · ${be ? "запытаў" : "запросов"} ${result.requests} · ${result.usage.totalTokens.toLocaleString()} ${be ? "токенаў" : "токенов"} · ${tx.aiLimit}: ${applied}/${MAX_BANK_AI_APPLICATIONS}${confirmed ? "" : " · !"}`);
+    } catch (reason) {
+      if (reason instanceof BankAiError) {
+        if (reason.code === "ai_limit_reached") { if (typeof reason.appliedCount === "number") setAiRuns(Math.min(MAX_BANK_AI_APPLICATIONS, reason.appliedCount)); setError(tx.aiLimitReached); }
+        else if (reason.code === "AI_AUTH_REQUIRED" || reason.code === "AUTH_REQUIRED" || reason.code === "access") setError(tx.aiAuth);
+        else if (reason.code === "groq_not_configured") setError(tx.aiConfig);
+        else if (reason.code === "compression_validation_failed") setError(tx.aiValidation);
+        else if (reason.code.startsWith("AI_CLIENT_REJECTED_RANGE") || reason.code === "AI_CLIENT_INVALID_RESULT") setError(tx.aiRange);
+        else if (reason.code === "technical_rate_limit" || reason.code === "technical_document_limit") setError(be ? "Тэхнічны ліміт зваротаў да ІІ для гэтай публікацыі спрацаваў. Exact працуе лакальна; паспрабуйце пазней." : "Сработал технический лимит обращений к ИИ для этой публикации. Exact работает локально; попробуйте позже.");
+        else if (reason.code === "provider_auth") setError(be ? "Правайдар адхіліў серверны ключ. Exact даступны лакальна." : "Провайдер отклонил серверный ключ. Exact доступен локально.");
+        else setError(be ? `ІІ-кампрэсія не выканана: ${reason.code}. Тэкст не зменены, Exact даступны лакальна.` : `ИИ-компрессия не выполнена: ${reason.code}. Текст не изменён, Exact доступен локально.`);
+      } else setError(be ? "Сэрвіс ІІ-кампрэсіі недаступны. Тэкст не зменены; Exact працуе лакальна." : "Сервис ИИ-компрессии недоступен. Текст не изменён; Exact работает локально.");
     } finally { setAiBusy(false); }
   }
 
@@ -464,7 +546,14 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
       <aside className="panel report-basket">{report.items.map((item, index) => <article key={item.documentUid} className={active?.documentUid === item.documentUid ? "active" : ""} onClick={() => setActiveUid(item.documentUid)}><div className="report-basket-number">{index + 1}</div><div><div className="report-basket-source-row"><b>{item.source}</b><span className={`report-text-status ${item.sourceQuality}`} title={qualityLabel(item)}><i />{qualityShort(item)}</span></div><span>{item.title}</span></div><div className="report-order-actions"><button disabled={index === 0} onClick={(e) => { e.stopPropagation(); report.move(item.documentUid, -1); }}>{tx.up}</button><button disabled={index === report.items.length - 1} onClick={(e) => { e.stopPropagation(); report.move(item.documentUid, 1); }}>{tx.down}</button><button className="text-danger" onClick={(e) => { e.stopPropagation(); report.remove(item.documentUid); }}>{tx.remove}</button></div></article>)}</aside>
       {active && <article className="panel report-editor"><div className="report-editor-head"><div><span className="source-chip">{active.source}</span><h3>{active.title}</h3><p>{[active.locality, active.region].filter(Boolean).join(" · ")}</p></div>{active.url && <button className="link-button" onClick={() => desktopApi.openUrl(active.url)}>{tx.open}</button>}</div>
         <details className={`report-source-details quality-${active.sourceQuality}`} open><summary><span>{tx.original} · {qualityLabel(active)}</span><span className={`report-text-status ${active.sourceQuality}`}><i />{qualityShort(active)}</span></summary><div className="report-source-text">{active.sourceText}</div></details>
-        {active.sourceQuality !== "full" && <div className="report-source-warning"><div><b>{qualityLabel(active)}</b><p>{tx.needsReview}</p></div><button className="secondary-button small-button" onClick={() => { setManualOpen((value) => !value); if (!manualText) setManualText(""); }}>{active.sourceQuality === "partial" ? tx.replaceFull : tx.pasteFull}</button></div>}
+        {bank && <div className="bank-editor-meta" data-testid="bank-source-metadata">
+          <span>{be ? "Статус крыніцы" : "Статус источника"}: <b>{qualityShort(active)}</b></span>
+          <span>{active.sourceText.length.toLocaleString(locale)} {be ? "сімвалаў" : "символов"} · {active.sourceText.split(/\n+/).filter((line) => line.trim()).length} {be ? "абзацаў" : "абзацев"}</span>
+          <span>{be ? "Спосаб" : "Способ"}: {active.textSource || active.sourceOrigin || "—"}</span>
+          {active.retrievedAt && <span>{be ? "Атрымана" : "Получено"}: {new Date(active.retrievedAt).toLocaleString(be ? "be-BY" : "ru-RU")}</span>}
+          {active.textHash && <span title={active.textHash}>{be ? "Хэш" : "Хэш"}: {active.textHash.slice(0, 12)}…</span>}
+        </div>}
+        {active.sourceQuality !== "full" && <div className="report-source-warning"><div><b>{qualityLabel(active)}</b><p>{tx.needsReview}</p></div><div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center"}}>{bank && <button className="primary-button small-button" disabled={fullTextBusy || !active.url} onClick={() => void fetchSelectedFullText()}>{fullTextBusy ? (be ? "Атрыманне поўнага тэксту…" : "Получение полного текста…") : (be ? "Атрымаць поўны тэкст" : "Получить полный текст")}</button>}<button className="secondary-button small-button" onClick={() => { setManualOpen((value) => !value); if (!manualText) setManualText(""); }}>{active.sourceQuality === "partial" ? tx.replaceFull : tx.pasteFull}</button></div></div>}
         {manualOpen && active.sourceQuality !== "full" && <div className="report-manual-source"><p>{tx.pasteHelp}</p><textarea value={manualText} onChange={(e) => setManualText(e.target.value)} placeholder={tx.pastePlaceholder} /><div><button className="primary-button small-button" disabled={!manualText.trim()} onClick={saveManualFullText}>{tx.saveManual}</button><button className="ghost-button small-button" onClick={() => { setManualOpen(false); setManualText(""); }}>{tx.cancel}</button></div></div>}
         <div className={`report-compression-panel ${active.sourceQuality !== "full" ? "disabled" : ""}`}>
           <div className="report-compression-head"><div><b>{isLMonitor ? tx.exact : tx.compression}</b><span>{isLMonitor ? tx.exactHelp : tx.aiHelp}</span></div><label><select value={compressionMode} onChange={(e) => setCompressionMode(e.target.value as CompressionMode)} disabled={active.sourceQuality !== "full" || aiBusy}><option value="auto">{tx.compressionAuto}</option>{isLMonitor && <option value="light">{tx.compressionMinimum}</option>}<option value="standard">{tx.compressionStandard}</option><option value="maximum">{tx.compressionMaximum}</option><option value="extract">{tx.compressionExtract}</option></select></label></div>
@@ -488,9 +577,9 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
         <div className="report-editor-label"><b>{tx.editorial}</b><div><span className="report-text-length">{active.editorialText.length.toLocaleString()} {be ? "сімвалаў" : "символов"} · {active.editorialText.split(/\\n+/).filter(Boolean).length} {be ? "абзацаў" : "абзацев"}</span><button className="ghost-button small-button" onClick={runEditorialLint}>{be ? "Праверыць тэкст" : "Проверить текст"}</button><button className="ghost-button small-button" onClick={() => report.resetText(active.documentUid)}>{tx.reset}</button>{active.excerpt && <button className="ghost-button small-button" onClick={() => report.useExcerpt(active.documentUid)}>{tx.useExcerpt}</button>}</div></div>
         <div className="report-editorial-compose"><div className="report-editorial-compose-title">{active.title}</div><textarea ref={editorRef} className="report-editor-textarea" lang={be ? "be" : "ru"} spellCheck={true} value={active.editorialText} onChange={(e) => { report.updateText(active.documentUid, e.target.value); if (lintIssues.length) setLintIssues([]); }} /><div className="report-editorial-tail-hint">{be ? "Арфаграфія правяраецца сродкамі WebView2. Перад экспартам праверце канец тэксту." : "Орфография проверяется средствами WebView2. Перед экспортом проверьте конец текста."}</div></div>
         {lintIssues.length > 0 && <div className="report-lint-panel"><div className="report-lint-head"><b>{be ? `Заўвагі: ${lintIssues.length}` : `Замечания: ${lintIssues.length}`}</b><span>{be ? "Націсніце на заўвагу, каб перайсці да месца ў тэксце." : "Нажмите на замечание, чтобы перейти к месту в тексте."}</span></div><div className="report-lint-list">{lintIssues.map((issue)=><button key={issue.id} type="button" onClick={()=>focusLintIssue(issue)}><b>{be ? issue.messageBe : issue.messageRu}</b><span>{issue.excerpt}</span></button>)}</div></div>}
+        {bank && <details className="report-translation-stats"><summary>{be ? "Параўнаць зыходны і скарочаны тэкст" : "Сравнить исходный и сокращённый текст"}</summary><div className="bank-editor-compare"><div><h4>{be ? "Зыходны тэкст" : "Исходный текст"} · {active.sourceText.length.toLocaleString(locale)}</h4><pre>{active.sourceText}</pre></div><div><h4>{be ? "Тэкст для агляду" : "Текст для обзора"} · {active.editorialText.length.toLocaleString(locale)} · −{compressionReduction(active.sourceText, active.editorialText)}%</h4><pre>{active.editorialText}</pre></div></div></details>}
         {lintIssues.length === 0 && status === "__lint_clean__" && null}
       </article>}
     </section>}
   </div>;
 }
-

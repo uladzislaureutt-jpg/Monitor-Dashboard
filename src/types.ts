@@ -366,7 +366,15 @@ export type ReportDraftItem = {
   officialResponse: boolean | null;
   sourceText: string;
   sourceQuality: "full" | "partial" | "missing";
-  sourceOrigin?: "contract" | "manual" | "excerpt";
+  sourceOrigin?: "contract" | "manual" | "excerpt" | "server";
+  /** Provenance shown in the Bank editor. Never inferred from character count alone. */
+  textStatus?: "full" | "partial" | "missing";
+  textSource?: string;
+  textLength?: number;
+  textHash?: string | null;
+  retrievedAt?: string | null;
+  bankRunId?: string;
+  bankItemId?: string;
   editorialText: string;
   /** Original Russian translation as a stable Exact compression base. Not the publisher's original. */
   translatedText?: string;
@@ -460,4 +468,3 @@ export type TikTokTranscriptResult = {
   segments: TikTokTranscriptSegment[];
   warnings: string[];
 };
-

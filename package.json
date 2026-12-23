@@ -1,7 +1,7 @@
 {
   "name": "monitor-dashboard",
   "private": true,
-  "version": "0.9.73",
+  "version": "0.9.74",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,7 +15,8 @@
     "test:event-period": "node --experimental-strip-types --test scripts/event-period.test.mjs",
     "test:startup-cache": "node --experimental-strip-types --test scripts/startup-cache.test.mjs scripts/overview-cache.test.mjs",
     "test:zoom-language": "node --experimental-strip-types --test scripts/zoom-editorial-language.test.mjs",
-    "test:presence": "node --experimental-strip-types --test scripts/presence-tracker.test.mjs"
+    "test:presence": "node --experimental-strip-types --test scripts/presence-tracker.test.mjs",
+    "test:bank-compression": "node --experimental-strip-types --test scripts/bank-editorial-compression-0974.test.mjs backend/supabase/functions/bank-editorial-compress/bank-editorial-compress.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",

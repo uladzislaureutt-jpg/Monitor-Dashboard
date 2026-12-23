@@ -6,7 +6,10 @@ import { loadWorkroomConfig } from "./workroom";
 
 type Link = { label: string; url: string };
 type Card = { id: string; title: string; source: string; text: string; sections: number[];
-  links: Link[]; kind: "story" | "article" | "direction"; topic?: string; published?: string };
+  links: Link[]; kind: "story" | "article" | "direction"; topic?: string; published?: string;
+  lead?: string; full_text?: string; text_status?: "full" | "partial" | "missing" | string;
+  text_source?: string; text_length?: number; retrieved_at?: string | null; text_hash?: string | null;
+  original_url?: string; origin?: string };
 type Draft = { run_id: string; mode: string; start: string; end: string; items: Card[] };
 const url = "https://caskauzffgfjxiwiexhf.supabase.co/functions/v1/bank-drafts";
 import { ReportView } from "./views/ReportView";
@@ -79,24 +82,40 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
    const prev=chosen(c);
    if(prev){report.remove(prev.documentUid);return}
    const refs=c.kind==="article"?"":"\n\n"+c.links.map(l=>l.label+" — "+l.url).join("\n");
-   report.addManualItem({title:c.title,source:c.source,region:"",text:c.text+refs,url:c.links[0].url,quality:"partial"});
+   if(c.kind!=="article"||!draft){report.addManualItem({title:c.title,source:c.source,region:"",text:(c.lead??c.text)+refs,url:c.links[0].url,quality:"partial"});return}
+   // New drafts keep the card lead and the publisher's full text separately.
+   // Legacy drafts had only the lead for web articles; never label it full just
+   // because it is long. Legacy Telegram bodies were already preserved intact.
+   const legacyTelegram=c.full_text===undefined&&(/telegram/i.test(c.source)||/https?:\/\/t\.me\//i.test(c.links[0].url));
+   const status=c.full_text===undefined?(legacyTelegram?"full":"partial"):(c.text_status==="full"&&c.full_text.trim()?"full":(c.full_text.trim()||c.text_status==="partial"||c.text_status==="missing")?(c.text_status==="missing"?"missing":"partial"):"partial");
+   const fullText=c.full_text!==undefined?c.full_text:(legacyTelegram?c.text:"");
+   const cardText=c.lead??c.text;
+   report.addManualItem({
+     documentUid:`bank:${draft.run_id}:${c.id}`, title:c.title, source:c.source, region:"",
+     text:(status==="missing"?cardText:fullText)||cardText, url:c.links[0].url, quality:status,
+     metadata:{ sourceOrigin:status==="full"?"contract":"excerpt", textStatus:status,
+       textSource:c.text_source||(legacyTelegram?"telegram_public":"legacy_bank_lead"), textLength:c.text_length??((status==="missing"?cardText:fullText)||cardText).length,
+       textHash:c.text_hash??null, retrievedAt:c.retrieved_at??null, bankRunId:draft.run_id, bankItemId:c.id },
+   });
  }
  function open(l:Link){if(/^https?:\/\//i.test(l.url))void desktopApi.openUrl(l.url).catch(()=>setError(true))}
- function rich(c:Card){
+  function rich(c:Card){
+   const body=c.lead??c.text;
    let offset=0;const output:ReactNode[]=[];
    c.links.forEach((l,i)=>{
-    const pos=c.text.indexOf(l.label,offset);
+    const pos=body.indexOf(l.label,offset);
     if(pos<0||!l.label)return;
-    output.push(c.text.slice(offset,pos),<button className="bank-link" key={i} onClick={()=>open(l)}>{l.label}</button>);
+    output.push(body.slice(offset,pos),<button className="bank-link" key={i} onClick={()=>open(l)}>{l.label}</button>);
     offset=pos+l.label.length;
    });
-   return [...output,c.text.slice(offset)];
+   return [...output,body.slice(offset)];
  }
  function card(c:Card){
    const flag=marks[c.id]==="flag",removed=marks[c.id]==="hidden",added=chosen(c);
    return <article className={"publication-card"+(flag?" flagged":"")} key={c.id}>
-     <div className="publication-meta"><button className="bank-link" onClick={()=>open(c.links[0])}>{c.source}</button>
-       {c.published&&date(c.published)} {c.kind==="story"?tr("Сюжет","Сюжэт"):c.kind==="direction"?tr("Направление","Напрамак"):""}
+      <div className="publication-meta"><button className="bank-link" onClick={()=>open(c.links[0])}>{c.source}</button>
+        {c.published&&date(c.published)} {c.kind==="story"?tr("Сюжет","Сюжэт"):c.kind==="direction"?tr("Направление","Напрамак"):""}
+        {c.kind==="article"&&(c.text_status==="full"||c.full_text!==undefined)&&<span className={`bank-text-status ${c.text_status==="full"?"full":"partial"}`}>{c.text_status==="full"?tr("полный текст","поўны тэкст"):tr("частичный текст","частковы тэкст")}</span>}
        {flag&&tr("Нерелевантно?","Нерэлевантна?")}</div>
      {c.kind==="article"?<button className="publication-title" onClick={()=>open(c.links[0])}>{c.title}</button>:<h3>{c.title}</h3>}
      <div className="bank-text">{rich(c)}</div>
@@ -108,7 +127,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
      </div>
    </article>
  }
- const visible=all.filter(c=>(!source||c.source===source)&&[c.title,c.source,c.text,c.topic].join(" ").toLowerCase().includes(query.trim().toLowerCase())&&
+  const visible=all.filter(c=>(!source||c.source===source)&&[c.title,c.source,c.lead??c.text,c.text,c.topic].join(" ").toLowerCase().includes(query.trim().toLowerCase())&&
    (filter==="hidden"?marks[c.id]==="hidden":filter==="flag"?marks[c.id]==="flag":marks[c.id]!=="hidden"&&(filter==="all"||c.kind===filter)));
  function block(i:number){
    const group=visible.filter(c=>c.sections.includes(i));

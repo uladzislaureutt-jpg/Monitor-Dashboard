@@ -4,6 +4,17 @@ function normalize(value: string) {
   return value.replace(/\s+/g, " ").trim();
 }
 
+function paragraphs(value: string) {
+  return value.replace(/\r\n?/g, "\n").split(/\n+/)
+    .map((paragraph) => paragraph.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function paragraphSentences(paragraph: string) {
+  return (paragraph.match(/[^.!?…]+(?:[.!?…]+(?:[»”\"])?|$)/g) ?? [paragraph])
+    .map((part) => part.replace(/[ \t]+/g, " ").trim()).filter((part) => part.length >= 8);
+}
+
 export function splitEditorialSentences(value: string) {
   const text = normalize(value);
   if (!text) return [];
@@ -34,33 +45,17 @@ function sentenceScore(sentence: string, index: number, total: number) {
   return score;
 }
 
+function protectedSentence(sentence: string) {
+  // Exact must not delete a sentence merely because it is long: numbers, dates,
+  // direct quotations and likely proper names are factual anchors.
+  if (/\d/.test(sentence)) return true;
+  if (/[«“"][^»”"]{8,}[»”"]/.test(sentence)) return true;
+  if (/(?:^|\s)[А-ЯЁІЎA-Z][а-яёіўa-z'’\-]{2,}\s+[А-ЯЁІЎA-Z][а-яёіўa-z'’\-]{2,}/u.test(sentence)) return true;
+  return false;
+}
+
 export function exactCompress(text: string, mode: CompressionMode = "auto") {
-  const source = normalize(text);
-  const sentences = splitEditorialSentences(source);
-  const effective = effectiveCompressionMode(source, mode);
-  if (!source || sentences.length <= 3) return { text: source, reductionPct: 0, mode: effective };
-
-  const targetRatio = effective === "light" ? 0.93 : effective === "standard" ? 0.72 : effective === "maximum" ? 0.50 : 0.30;
-  const minimumRatio = effective === "light" ? 0.86 : effective === "standard" ? 0.60 : effective === "maximum" ? 0.40 : 0.20;
-  const selected = new Set(sentences.map((_, index) => index));
-  let selectedChars = sentences.reduce((sum, sentence) => sum + sentence.length + 1, 0);
-  const removable = sentences
-    .map((sentence, index) => ({ sentence, index, score: sentenceScore(sentence, index, sentences.length) }))
-    .filter((item) => item.index !== 0)
-    .sort((a, b) => a.score - b.score || b.index - a.index);
-  const minimumSentences = effective === "extract" ? 1 : effective === "maximum" ? 2 : 3;
-
-  for (const item of removable) {
-    if (selectedChars <= source.length * targetRatio || selected.size <= minimumSentences) break;
-    const nextChars = selectedChars - item.sentence.length - 1;
-    if (nextChars < source.length * minimumRatio) continue;
-    selected.delete(item.index);
-    selectedChars = nextChars;
-  }
-
-  const result = sentences.filter((_, index) => selected.has(index)).join(" ");
-  const reductionPct = Math.max(0, Math.round((1 - result.length / source.length) * 1000) / 10);
-  return { text: result || source, reductionPct, mode: effective };
+  return exactCompressInternal(text, mode, "sep");
 }
 
 export function compressionReduction(source: string, result: string) {
@@ -82,29 +77,49 @@ export function compressionRange(mode: Exclude<CompressionMode, "auto">, profile
   return { min: 18, max: 42 };
 }
 
-export function exactCompressForProfile(text: string, mode: CompressionMode = "auto", profile: "sep" | "l" = "sep") {
-  if (profile === "sep") return exactCompress(text, mode);
+export function exactCompressForProfile(text: string, mode: CompressionMode = "auto", profile: "sep" | "l" = "sep", protectFacts = false) {
+  return exactCompressInternal(text, mode, profile, protectFacts);
+}
+
+function exactCompressInternal(text: string, mode: CompressionMode, profile: "sep" | "l", protectFacts = false) {
+  // Exact is local and extractive: only whole original sentences are removed.
+  // Paragraph boundaries stay in place; no model, network or limit counter is used.
+  const originalParagraphs = paragraphs(text);
   const source = normalize(text);
-  const sentences = splitEditorialSentences(source);
   const effective = effectiveCompressionMode(source, mode);
-  if (!source || sentences.length <= 3) return { text: source, reductionPct: 0, mode: effective };
-  const targetRatio = effective === "light" ? 0.75 : effective === "standard" ? 0.60 : effective === "maximum" ? 0.40 : 0.20;
-  const minimumRatio = effective === "light" ? 0.70 : effective === "standard" ? 0.50 : effective === "maximum" ? 0.30 : 0.10;
+  const sentences = originalParagraphs.flatMap((paragraph, paragraphIndex) =>
+    paragraphSentences(paragraph).map((sentence, index) => ({ sentence, paragraphIndex, index, globalIndex: 0 })));
+  sentences.forEach((item, globalIndex) => { item.globalIndex = globalIndex; });
+  if (!source || sentences.length <= 3) return { text: originalParagraphs.join("\n\n") || source, reductionPct: 0, mode: effective };
+  const targetRatio = profile === "l"
+    ? (effective === "light" ? 0.75 : effective === "standard" ? 0.60 : effective === "maximum" ? 0.40 : 0.20)
+    : (effective === "light" ? 0.93 : effective === "standard" ? 0.72 : effective === "maximum" ? 0.50 : 0.30);
+  const minimumRatio = profile === "l"
+    ? (effective === "light" ? 0.70 : effective === "standard" ? 0.50 : effective === "maximum" ? 0.30 : 0.10)
+    : (effective === "light" ? 0.86 : effective === "standard" ? 0.60 : effective === "maximum" ? 0.40 : 0.20);
   const selected = new Set(sentences.map((_, index) => index));
-  let selectedChars = sentences.reduce((sum, sentence) => sum + sentence.length + 1, 0);
+  const render = () => {
+    const byParagraph = new Map<number, string[]>();
+    sentences.forEach((item, index) => {
+      if (!selected.has(index)) return;
+      const lines = byParagraph.get(item.paragraphIndex) ?? [];
+      lines.push(item.sentence); byParagraph.set(item.paragraphIndex, lines);
+    });
+    return [...byParagraph.entries()].sort(([a], [b]) => a - b)
+      .map(([, lines]) => lines.join(" ")).join("\n\n");
+  };
   const removable = sentences
-    .map((sentence, index) => ({ sentence, index, score: sentenceScore(sentence, index, sentences.length) }))
-    .filter((item) => item.index !== 0)
-    .sort((a, b) => a.score - b.score || b.index - a.index);
+    .map((item, index) => ({ ...item, index, score: sentenceScore(item.sentence, item.globalIndex, sentences.length) }))
+    .filter((item) => item.globalIndex !== 0 && (!protectFacts || !protectedSentence(item.sentence)))
+    .sort((a, b) => a.score - b.score || b.globalIndex - a.globalIndex);
   const minimumSentences = effective === "extract" ? 1 : effective === "maximum" ? 2 : 3;
   for (const item of removable) {
-    if (selectedChars <= source.length * targetRatio || selected.size <= minimumSentences) break;
-    const nextChars = selectedChars - item.sentence.length - 1;
-    if (nextChars < source.length * minimumRatio) continue;
+    if (selected.size <= minimumSentences) break;
+    if (normalize(render()).length <= source.length * targetRatio) break;
     selected.delete(item.index);
-    selectedChars = nextChars;
+    if (normalize(render()).length < source.length * minimumRatio) selected.add(item.index);
   }
-  const result = sentences.filter((_, index) => selected.has(index)).join(" ");
-  const reductionPct = Math.max(0, Math.round((1 - result.length / source.length) * 1000) / 10);
-  return { text: result || source, reductionPct, mode: effective };
+  const result = render();
+  const reductionPct = compressionReduction(text, result);
+  return { text: result || originalParagraphs.join("\n\n") || source, reductionPct, mode: effective };
 }

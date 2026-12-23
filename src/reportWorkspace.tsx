@@ -25,7 +25,8 @@ type ReportContextValue = ReportState & {
   resetText: (documentUid: string) => void;
   useExcerpt: (documentUid: string) => void;
   setManualFullText: (documentUid: string, text: string) => void;
-  addManualItem: (input: { title: string; source: string; region: string; text: string; url?: string; quality?: "full" | "partial" }) => string;
+  applyFetchedFullText: (documentUid: string, text: string, status: "full" | "partial", metadata?: Partial<ReportDraftItem>) => void;
+  addManualItem: (input: { documentUid?: string; title: string; source: string; region: string; text: string; url?: string; quality?: "full" | "partial" | "missing"; metadata?: Partial<ReportDraftItem> }) => string;
   setDate: (value: string) => void;
   clear: () => void;
   markExported: () => void;
@@ -226,6 +227,11 @@ export function ReportProvider({ children, scope }: { children: ReactNode; scope
           sourceText: fullText,
           sourceQuality: "full" as const,
           sourceOrigin: "manual" as const,
+          textStatus: "full" as const,
+          textSource: "operator_manual",
+          textLength: fullText.length,
+          textHash: null,
+          retrievedAt: new Date().toISOString(),
           editorialText: untouched ? fullText : item.editorialText,
           // Replacing the publisher's text invalidates an earlier translation of that source.
           translatedText: undefined,
@@ -235,12 +241,41 @@ export function ReportProvider({ children, scope }: { children: ReactNode; scope
     });
   }, [persist, state]);
 
-  const addManualItem = useCallback((input: { title: string; source: string; region: string; text: string; url?: string; quality?: "full" | "partial" }) => {
+  const applyFetchedFullText = useCallback((documentUid: string, text: string, status: "full" | "partial", metadata: Partial<ReportDraftItem> = {}) => {
+    const fetched = cleanEditorialText(text);
+    if (!fetched) return;
+    persist({
+      ...state,
+      items: state.items.map((item) => {
+        if (item.documentUid !== documentUid) return item;
+        const current = cleanEditorialText(item.editorialText);
+        const previousSource = cleanEditorialText(item.sourceText);
+        const excerpt = cleanEditorialText(item.excerpt?.trim() || "");
+        const untouched = !current || current === previousSource || current === excerpt
+          || current === cleanEditorialText(item.translatedText || "") || current === cleanEditorialText(item.compressionBaseText || "");
+        return {
+          ...item, ...metadata,
+          sourceText: fetched,
+          sourceQuality: status,
+          sourceOrigin: "server" as const,
+          textStatus: status,
+          textLength: fetched.length,
+          // Only replace an untouched working text. Operator edits and a translated
+          // or compressed review text are never overwritten by a text refresh.
+          editorialText: untouched ? fetched : item.editorialText,
+          translatedText: undefined,
+          compressionBaseText: undefined,
+        };
+      }),
+    });
+  }, [persist, state]);
+
+  const addManualItem = useCallback((input: { documentUid?: string; title: string; source: string; region: string; text: string; url?: string; quality?: "full" | "partial" | "missing"; metadata?: Partial<ReportDraftItem> }) => {
     const title = input.title.trim();
     const source = input.source.trim() || "Ручной материал";
     const sourceText = cleanEditorialText(input.text);
     if (!title || !sourceText) throw new Error("MANUAL_REPORT_ITEM_REQUIRED");
-    const documentUid = `manual:${Date.now()}:${Math.random().toString(36).slice(2, 9)}`;
+    const documentUid = input.documentUid || `manual:${Date.now()}:${Math.random().toString(36).slice(2, 9)}`;
     const draft: ReportDraftItem = {
       documentUid,
       title,
@@ -253,8 +288,11 @@ export function ReportProvider({ children, scope }: { children: ReactNode; scope
       score: null,
       officialResponse: null,
       sourceText,
-      sourceQuality: input.quality === "partial" ? "partial" : "full",
+      sourceQuality: input.quality === "partial" ? "partial" : input.quality === "missing" ? "missing" : "full",
       sourceOrigin: "manual",
+      textStatus: input.quality === "partial" ? "partial" : input.quality === "missing" ? "missing" : "full",
+      textLength: sourceText.length,
+      ...input.metadata,
       editorialText: sourceText,
     };
     persist({ ...state, items: [...state.items, draft] });
@@ -288,11 +326,12 @@ export function ReportProvider({ children, scope }: { children: ReactNode; scope
     resetText,
     useExcerpt,
     setManualFullText,
+    applyFetchedFullText,
     addManualItem,
     setDate,
     clear,
     markExported,
-  }), [state, ready, busyDocumentUid, fullTextCount, partialTextCount, missingFullTextCount, pendingCount, contains, toggle, remove, move, updateText, setTranslatedText, applyExactText, resetText, useExcerpt, setManualFullText, addManualItem, setDate, clear, markExported, monitorKey]);
+  }), [state, ready, busyDocumentUid, fullTextCount, partialTextCount, missingFullTextCount, pendingCount, contains, toggle, remove, move, updateText, setTranslatedText, applyExactText, resetText, useExcerpt, setManualFullText, applyFetchedFullText, addManualItem, setDate, clear, markExported, monitorKey]);
   return <ReportContext.Provider value={value}>{children}</ReportContext.Provider>;
 }
 
@@ -301,4 +340,3 @@ export function useReportWorkspace() {
   if (!value) throw new Error("useReportWorkspace must be used inside ReportProvider");
   return value;
 }
-
