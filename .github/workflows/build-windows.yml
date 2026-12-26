@@ -9,7 +9,6 @@ on:
         type: boolean
         default: false
   pull_request:
-    branches-ignore: ['fix/bank-editorial-cloudflare-responses']
     paths:
       - 'scripts/ci-scope.py'
       - 'scripts/ci-scope.json'
