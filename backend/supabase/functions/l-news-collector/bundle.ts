@@ -6,7 +6,7 @@ export async function bundleForRun(rt:Runtime,id:string){
  const run=must(await rt.db.from('l_news_runs').select('*').eq('id',id).single());
  const links=await readPages<{role:string;item_id:string}>(rt.db.from('l_news_run_items').select('role,item_id').eq('run_id',id).order('item_id'));
  const ids=links.map(link=>link.item_id);const rows:any[]=[];
- for(let i=0;i<ids.length;i+=150)rows.push(...must(await rt.db.from('l_news_items').select('*').in('id',ids.slice(i,i+150))));
+ for(let i=0;i<ids.length;i+=150)rows.push(...must(await rt.db.from('l_news_items').select('id,state,ready_run_id,document_uid,source_domain,content_level,card,full_text').in('id',ids.slice(i,i+150))));
  const upgrade=new Set(links.filter((r:any)=>r.role==='upgrade').map((r:any)=>r.item_id));
  const ready=rows.filter(r=>r.state==='ready'&&(r.ready_run_id===id||upgrade.has(r.id))&&r.card);
  // Reconcile formerly imported cards even if publisher-edition merge detached

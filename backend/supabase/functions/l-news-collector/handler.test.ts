@@ -6,7 +6,7 @@ const admin = { id: 'admin', is_admin: true, status: 'active' };
 const operator = { id: 'operator', is_admin: false, status: 'active' };
 const disabled = { id: 'disabled', is_admin: true, status: 'disabled' };
 
-function fixture(hasMonitorAccess = true, monitorEnabled = true, catalog: Record<string,unknown>[] = [], usage: Record<string,unknown>[] = [], runs?: Record<string,unknown>[], metrics?: { sourceReads: number }) {
+function fixture(hasMonitorAccess = true, monitorEnabled = true, catalog: Record<string,unknown>[] = [], usage: Record<string,unknown>[] = [], runs?: Record<string,unknown>[], metrics?: { sourceReads: number }, retentionChecks: boolean[] = [true,true]) {
   const tables: Record<string, Record<string, unknown>[]> = {
     monitor_profiles: [admin, operator, disabled],
     monitor_access: [{ monitor_key: 'lukashenko', enabled: monitorEnabled }],
@@ -54,6 +54,8 @@ function fixture(hasMonitorAccess = true, monitorEnabled = true, catalog: Record
       };
     },
     async rpc(name: string, params?: Record<string, unknown>) {
+      if(name==='l_news_retention_manifest')return {data:tables.l_news_runs};
+      if(name==='l_news_retention_download_allowed')return {data:retentionChecks.length ? retentionChecks.shift() : true};
       if(name==='l_news_status_usage'){
         const now=Date.parse(String(params?.p_now)),day=86400000;
         if(!Number.isFinite(now))throw new Error('Missing status time');
@@ -312,3 +314,7 @@ Deno.test('worker uses one lease-checked finalization RPC and wakes only for due
   equal((await response.json()).results,[{id:123,state:mode==='stale'?'stale_lease':'done'}]);
  }
 });
+
+Deno.test('expired download is rejected before bundle read',async()=>{const h=fixture(true,true,[],[],undefined,undefined,[false]);const r=await h(post('download','operator',{run_id:runId}));equal(r.status,410);equal((await r.json()).error,'bundle_expired_or_unavailable');});
+Deno.test('expiry between authorization and finished bundle is fail-closed',async()=>{const h=fixture(true,true,[],[],undefined,undefined,[true,false]);const r=await h(post('download','operator',{run_id:runId}));equal(r.status,410);const body=await r.json();equal(body.error,'bundle_expired_or_unavailable');equal(body.publications,undefined);});
+Deno.test('invalid UUID rejected before download',async()=>{const h=fixture();equal((await h(post('download','operator',{run_id:'bad'}))).status,400);});
