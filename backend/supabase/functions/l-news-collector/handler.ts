@@ -90,8 +90,20 @@ return async (req: Request): Promise<Response> => {try{
  const profile=must(await db.from('monitor_profiles').select('id,is_admin,status').eq('id',user.data.user.id).maybeSingle());if(!profile||profile.status!=='active')return json({error:'access_denied'},403);
  if(!profile.is_admin){const [global,personal]=await Promise.all([db.from('monitor_access').select('enabled').eq('monitor_key','lukashenko').maybeSingle(),db.from('user_monitor_access').select('enabled').eq('monitor_key','lukashenko').eq('user_id',user.data.user.id).maybeSingle()]);if(global.error||personal.error||!global.data?.enabled||!personal.data?.enabled)return json({error:'access_denied'},403);}
  if(action==='status')return json(await status(assistant,body.terminal_run_id));
- if(action==='manifest')return json({runs:must(await db.from('l_news_runs').select('id,number,status,revision,to_at,counters').order('created_at',{ascending:false}).limit(500))});
- if(action==='download')return json(await bundleForRun(rt,String(body.run_id||'')));
+ if(action==='manifest'){
+  const runs=must(await db.rpc('l_news_retention_manifest'));
+  if(!Array.isArray(runs))throw new Error('invalid_retained_manifest');
+  return json({runs});
+ }
+ if(action==='download'){
+  const id=String(body.run_id||'');
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return json({error:'invalid_run_id'},400);
+  const allowed=async()=>must(await db.rpc('l_news_retention_download_allowed',{p_run:id}))===true;
+  if(!await allowed())return json({error:'bundle_expired_or_unavailable'},410);
+  const bundle=await bundleForRun(rt,id);
+  if(!await allowed())return json({error:'bundle_expired_or_unavailable'},410);
+  return json(bundle);
+ }
  if(!profile.is_admin)return json({error:'admin_required'},403);
  if(action==='start'){
   const requested=body.countries;

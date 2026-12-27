@@ -221,7 +221,7 @@ export async function workOne(rt:Runtime,job:Job){
  if(!run)throw new Error('job_run_missing');if(run.status==='cancelled')return {cancelled:true};
  if(job.kind==='repair_card'){
   const item=must(await rt.db.from('l_news_items').select('*').eq('id',job.payload.item_id).single());
-  if(item.state!=='ready'||containsName(item.card?.provenance?.evidence||''))return {unchanged:true};
+  if(item.state!=='ready'||!item.card||item.retention_payload_purged_at||containsName(item.card?.provenance?.evidence||''))return {unchanged:true};
   const rel=relevant(item.original);if(!rel.pass)return {unchanged:true};
   const source=await activeSource(rt,item.source_domain);if(!source)throw new Error('source_not_in_catalog');
   const translated=await translateCard(rt,job,run,item.original,source,rel.evidence);
