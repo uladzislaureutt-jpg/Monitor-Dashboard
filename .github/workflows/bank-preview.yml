@@ -1,0 +1,101 @@
+name: Monitor 0.9.73 private installer
+on:
+  push:
+    branches: [integration/bank-module-0973]
+    paths: ['.github/workflows/bank-preview.yml','src/**']
+permissions:
+  contents: read
+jobs:
+  admin:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      SIGNED_UPDATE: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies and compiled objects
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Test event-period presets
+        run: npm run test:event-period
+
+      - name: Test startup and archive caches
+        run: npm run test:startup-cache
+
+      - name: Test desktop zoom and translation-preserving Exact
+        run: npm run test:zoom-language
+
+      - name: Test user presence tracking
+        run: npm run test:presence
+
+      - name: Prepare pinned yt-dlp
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/binaries" | Out-Null
+          $url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp.exe"
+          $out = "src-tauri/binaries/yt-dlp.exe"
+          Invoke-WebRequest -Uri $url -OutFile $out
+          $hash = (Get-FileHash -Path $out -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a") {
+            throw "yt-dlp SHA256 mismatch: $hash"
+          }
+
+      - name: Bundle FFmpeg audio converter
+        shell: pwsh
+        run: |
+          npm pack @ffmpeg-installer/win32-x64@4.1.0 --pack-destination .
+          $archive = Get-ChildItem -Filter "ffmpeg-installer-win32-x64-4.1.0.tgz" | Select-Object -First 1
+          if (-not $archive) { throw "Pinned FFmpeg archive missing" }
+          tar -xzf $archive.FullName package/ffmpeg.exe
+          Move-Item -Force package/ffmpeg.exe src-tauri/binaries/ffmpeg.exe
+          & src-tauri/binaries/ffmpeg.exe -version | Select-Object -First 1
+          Remove-Item -Recurse -Force package
+          Remove-Item -Force $archive.FullName
+
+      - name: Keep Monitor identity and incoming update verification
+        shell: pwsh
+        env:
+          MONITOR_UPDATER_PUBLIC_KEY: 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFEMUNBREJENEE5QzFEQ0QKUldUTkhaeEt2YTBjSFNUZzR0T0JRcy9tRnl5SlZiME8zTm14V3F4UElWa1RxSnVnazRHUFlFQU4K' # public verification key from release/signed-0970, run 50291835739
+        run: |
+          $cfg = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($cfg.identifier -ne 'by.monitor.dashboard' -or $cfg.productName -ne 'Monitor' -or $cfg.version -ne '0.9.73') { throw 'Unexpected application identity' }
+          ./scripts/configure-signed-updater.ps1
+      - name: Build manual installer only
+        shell: pwsh
+        run: |
+          npm run tauri build -- --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis/Monitor_0.9.73_x64-setup.exe)
+          if ($files.Count -ne 1) { throw 'Missing installer' }
+          New-Item -Type Directory -Path admin
+          Copy-Item $files[0].FullName admin/
+          (Get-FileHash admin/*.exe -Algorithm SHA256).Hash | Tee-Object admin/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Monitor-0.9.73-x64
+          path: admin/
+          if-no-files-found: error
+          retention-days: 14
