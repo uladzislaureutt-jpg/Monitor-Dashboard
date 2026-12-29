@@ -1,0 +1,90 @@
+name: Archive superseded Monitor branches
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/archive-20261229.yml']
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh pr list --state open --limit 500 --json headRefName,baseRefName --jq '.[]|.headRefName,.baseRefName' > "$RUNNER_TEMP/open"
+          git ls-remote --heads origin > "$RUNNER_TEMP/heads"
+          tags=()
+          leases=()
+          deletes=()
+          while read -r branch sha; do
+            ref="refs/heads/$branch"
+            [[ "$branch" != main && "$sha" =~ ^[0-9a-f]{40}$ ]]
+            if grep -Fxq "$branch" "$RUNNER_TEMP/open"; then continue; fi
+            if ! grep -Fxq "$(printf '%s\t%s' "$sha" "$ref")" "$RUNNER_TEMP/heads"; then continue; fi
+            tags+=("$sha:refs/tags/archive/branches-20261229/$branch")
+            leases+=("--force-with-lease=$ref:$sha")
+            deletes+=(":$ref")
+          done <<'BRANCHES'
+          build/operator-kit-0959 dc48dd527d896f442540fff842dbb901172917ac
+          codex/event-report-087-verify d585679710a58013707d2ad8df7ec6c62258a469
+          codex/event-search-coverage-verify cf826a13a29722c1e920912d57d08c870658c5f7
+          codex/event-sources-087-verify e488824a4c521807f811e2bb39c98a53773eb43e
+          codex/event-trace-ru-by 2722aaefaf213c088272371554817ab7d3e40d9a
+          codex/event-trace-windows 24da4d270e8db062db750a27b9181bb46a6a59af
+          codex/event-word-087-verify 945464804ab49215de715250bc18085b32063abc
+          codex/networks-access-088-windows 60fd8a2577c8ce26a0300758eb3511a12310401d
+          diagnostic/w-review-cloudflare-low-reasoning-synthesis-20261019 cfa99a4a6379fe7fe28b3fcda639985f8e9b0c6d
+          experiment/l-news-assistant2-benchmark-20261126 78017f7375a01af24f4b1c576a7d68decbf7e20c
+          feature/helper2-discovery-expansion c88eed54fbd473a6dacf1deef3a2d2a42627b970
+          feature/l-news-api-pilot 967e299cc9f617013298de1af40db46b109cd854
+          feature/tiktok-thumbnail-receiver-v081 013f91398c54816a97eaa6a67c09392328070b8d
+          feature/yesterdays-express 3f36bb6cb6415f9563457782398ffac674748412
+          fix/archive-source-filter-style e22f5f80bd103853179e2afa775784eedcabaef8
+          fix/cloro-daily-budget-audit b625c765987def75337cfc743944e2a2ac7663ec
+          fix/event-cited-copies-and-translations da010816050f7795938d4f56e9e4a7f4b8c1cd1e
+          fix/event-deferred-translations-and-byline 17b3d36accb979bbee08234e7e70b3deb3c397f6
+          fix/event-regional-publisher-indexes 9606cf1abe44db0a73cb8e94ca44736c9c1f4feb
+          fix/event-stage3-live-acceptance 2d9a9969c9f8313554e2ddc6afca66b7667d30ca
+          fix/event-trace-channel-discovery 7f7e41afab53f30ae92ffd4563b04caca916206a
+          fix/event-trace-early-regional-sources 9f6bf088925ac5a48ebd0847e2549febb2351b3a
+          fix/event-trace-stage-3-coverage 5247d819c7920d2ccc8c2441bf72fda612fb5594
+          fix/l-monitor-story-overview-0938 2a12082e1e5d282de39536a6344a483c37718cc2
+          fix/l-news-audit-complete-20261124 72d8762a6403c865bf5c7df7f42b40b413492915
+          fix/l-news-duplicate-observations-ru-warnings-20261125 b056541c8cef3a8f2e028d3a9c17f5292bb7c43b
+          fix/l-news-editorial-relevance-20261122 5374d19683c3b3df928768c2eb6aeebfb436653e
+          fix/l-news-github-reconcile-20261125 6bf187e0889de1f3a8a7b25230f48d20266fb92c
+          fix/l-news-perigon-8-per-run-16-daily-20261125 c2b684086a8a3ff8641a8cb7d9fb2494a4f3f45d
+          fix/l-news-perigon-pagination-warning-20261125 a25c0572f2526009dac4b6e40f38663e9ea812e8
+          fix/l-news-perigon-per-run-only-20261125 cfbd1f74b5245a424e6729f6675f8b2dab8a24c8
+          fix/l-news-provider-quota-20261125 ad89f44894f5d66c9596314c700edd0668b0f13b
+          fix/l-news-relevance-dedup-runs-7-8-20261125 23407e81cfa5100138ee615e713a7d4305a59d86
+          fix/l-news-retention-20261227 015b7b969d24e03ca9d07609cd77278d0d6525db
+          fix/l-news-source-dedupe-20261124 2a12082e1e5d282de39536a6344a483c37718cc2
+          fix/l-news-today-dedupe-20261124 93d4e296e3ba89c737ea40114ef890f3f9932d6c
+          fix/l-story-group-source-0960 c54d18e81e9e81149d50b09414fb3560a6b7a021
+          fix/tagesspiegel-publication-identity b9aa1ca2b4c9b0d6295c7aeff7c743029fb9a29f
+          fix/user-presence-0961 df061b73898d11ba0549ee4de8777f8030c378df
+          integration/bank-drafts-v1 7feefc0239b90f545066e1ed222c7fa794136474
+          integration/bank-module-0972 a8e5e67fef1a030728d8ac6deffec339604d7ccc
+          integration/bank-module-0973 e392a353619b83297744b3c2c5a321e7462562f9
+          integration/bank-preview-0971 d53c9435c98a1436d4acdd841c8f6b71b33612fa
+          integration/bank-threads-admin-0975 a6ea36e8edc7c0056b5e6d74c76cd9cfbb550315
+          perf/supabase-compact-bundle-index-20261212 b42b74f4a80ba41909e280c235e8f834d0f2b031
+          prep/supabase-polling-0970 cd147ab536c8c9ae7f227e438e2e45348a1776fb
+          release/admin-preview-0969 0c5f19c66972a3d9ab9219d427af91e0cbc0216c
+          release/signed-0967 31b7933e35e5f26bbc2eb56e8c3be48191292b3f
+          release/signed-0968 7f868efaf818baf2dc992ba2d686ca03434dd4ec
+          release/signed-0969-admin-preview 0c5f19c66972a3d9ab9219d427af91e0cbc0216c
+          release/signed-0970 cd147ab536c8c9ae7f227e438e2e45348a1776fb
+          feat/wreview-account-cloud-sync-20261022 4a58ac9cfd539e586c7d78231c0505cdb128b611
+          BRANCHES
+          if (( ${#tags[@]} )); then
+            git push --atomic origin "${tags[@]}"
+            git push --atomic "${leases[@]}" origin "${deletes[@]}"
+          fi
