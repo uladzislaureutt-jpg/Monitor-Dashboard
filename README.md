@@ -1,4 +1,10 @@
-# Monitor — 0.6.1
+# Monitor
+
+Основная ветка — `main`. Текущую и следующую версии показывает `node scripts/check-release-version.mjs`. [Порядок выпуска сборок](AGENTS.md).
+
+## Архив описаний версий
+
+### Monitor 0.6.1
 
 Windows x64 desktop-приложение SEP-Monitor: локальный архив SQLite, поиск, аналитика, GitHub Auto Sync и общая сетевая «Рабочая комната».
 

@@ -8,3 +8,11 @@ assert.equal(cargo,version,'Runtime and installer release versions differ');
 assert.ok(config.app.windows.every(window=>!/[0-9]+\.[0-9]+\.[0-9]+/.test(window.title)),
  'Window titles must use the runtime version rather than a copied version string');
 console.log(`Release version consistent: ${version}`);
+
+const lock=JSON.parse(readFileSync('package-lock.json','utf8'));
+assert.equal(lock.version,version,'Lockfile release differs');
+assert.equal(lock.packages[''].version,version,'Locked root release differs');
+assert.match(version,/^\d+\.\d+\.\d+$/);
+const [major,minor,patch]=version.split('.');
+const next=major+'.'+minor+'.'+(Number(patch)+1);
+console.log('Next Monitor build: '+next);
