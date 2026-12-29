@@ -1,5 +1,6 @@
-import { coverageQueries, refineNews, splitNews } from "./coverage.ts";
+import { coverageQueries, earlyMarkets, refineNews, splitNews } from "./coverage.ts";
 import { trace } from "./trace.ts";
+import { makeNewsSearch } from "./newscatcher.ts";
 import { candidateUrl, metadataPage, readPage, urlKey } from "./core.ts";
 function equal(a: unknown, b: unknown) { if (JSON.stringify(a) !== JSON.stringify(b)) throw Error(`Expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
 function ok(a: unknown) { if (!a) throw Error("Assertion failed"); }
@@ -16,6 +17,25 @@ Deno.test("international queries retain the event participants and diversify lan
   ]);
   equal(rows.map(r => r.language), ["fr", "de", "fr"]);
   equal(rows.some(r => r.query.includes("Japanese")), false);
+});
+
+Deno.test("circulation mentioned by a dated source searches the preceding days in the cited markets", async () => {
+  const root = "https://desk.example.org/story", original = "https://document.example.org/Morozova-and-Petrov-transcript";
+  const title = "Опубликована стенограмма разговора Морозовой и Петрова";
+  const html = '<article><h1>' + title + '</h1><p>Текст появился во французских и польских изданиях.</p></article>';
+  const seed = { ...readPage(html, root, { url: root }), published: "2026-12-02T00:10:00Z" };
+  equal(earlyMarkets([{ ...seed, text: "Во Франции и Польше состоялись переговоры. Позже о них написали газеты." }], input.window), null);
+  equal(earlyMarkets([seed], { from: "2026-12-02", through: "2026-12-02" }), null);
+  const requests: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    tavily: async () => [{ url: "https://desk.example.org/update", title: "Marozova and Petrov discuss summit", excerpt: "Elena Morozova and Ivan Petrov discussed the summit." }],
+    brightSearch: async (queries, country, dates, _limit, count) => {
+      count(); equal(dates, { from: "2026-12-01", through: "2026-12-01" }); requests.push(country + ":" + queries[0]);
+      return { hits: country === "pl" ? [{ url: original, title: "Transcript of the conversation between …" }] : [], failures: 0 };
+    }, openArticle: async c => c.url === root ? seed : c.url === original ?
+      { ...readPage('<article><h1>Morozova and Petrov publish transcript</h1><p>Morozova and Petrov publish transcript</p></article>', original, c), published: "2026-12-01T09:00:00Z" } : metadataPage(c) });
+  equal(requests.sort(), ["fr:Morozova Petrov transcription conversation","pl:Morozova Petrov transkrypcja rozmowy"]);
+  ok(result.entries.some(e => e.url === original)); equal(result.earliestId, result.entries.find(e => e.url === original)?.id);
 });
 
 Deno.test("noisy news pagination stops and tries one narrower event query", async () => {
@@ -147,4 +167,200 @@ Deno.test("exact Telegram embeds belong to the article, including embedded posts
     '<script async data-telegram-post="bridge_news/75" src="https://telegram.org/js/telegram-widget.js"></script>' +
     '<aside><iframe src="https://t.me/another_news/99?embed=1"></iframe></aside></article>', url, { url });
   equal(page.links.map(link => [link.url, link.kind]), [["https://t.me/bridge_news/75", "source_link"]]);
+});
+
+Deno.test("when multilingual planning is unavailable a short query translation is journalled once", async () => {
+  const request = { ...input, task: "Елена Морозова и Иван Петров обсудили саммит" };
+  let translations = 0;
+  const sent: string[] = [];
+  const a = { ...adapters, translateQuery: async () => { translations++; return "Elena Morozova Ivan Petrov summit"; },
+    tavily: async (q: string) => { sent.push(q); return []; } };
+  const first = await trace(request, async () => {}, a);
+  await trace(request, async () => {}, a, undefined, structuredClone(first._session));
+  equal(translations, 1); equal(sent.filter(q => q === "Elena Morozova Ivan Petrov summit").length, 1);
+  ok(first.diagnostics?.languages.includes("en"));
+});
+
+Deno.test("index search retains the two named participants of a headline without a model plan", () => {
+  const headline = "Опубликована стенограмма разговора Макрона и Бернема";
+  const query = makeNewsSearch(headline, headline, null, input.window);
+  equal(query?.groups.slice(0, 2), [["макрона"], ["бернема"]]);
+  const byLanguage = { terms: [["Rivers", "Summit", "Bridge"], ["реки", "саммит", "мост"]] };
+  equal(makeNewsSearch(headline, headline, byLanguage, input.window)?.groups, query?.groups);
+});
+
+Deno.test("a Telegram attribution searches the quoted words and skips other channels' directories", async () => {
+  const root = "https://district.example.org/story", wrong = "https://t.me/s/other_news?before=245";
+  const title = "Елена Морозова объявила о закрытии моста";
+  const quoted = "Движение через мост в воскресенье будет полностью остановлено";
+  const page = readPage('<article><h1>' + title + '</h1><p>Как сообщает Елена Морозова, в своем Telegram-канале она упомянула "Мост". «"' + quoted + '", — говорится в сообщении.</p></article>', root, { url: root });
+  const opened: string[] = [], queries: string[] = [];
+  await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async c => { opened.push(c.url); return c.url === root ? page : metadataPage(c); },
+    tavily: async (q, _w, _d, domains) => {
+      if (!domains?.includes("t.me")) return [];
+      queries.push(q); return [{ url: wrong, title: "Прочие новости", excerpt: title }];
+    } });
+  ok(queries[0].includes(quoted)); ok(!opened.includes(wrong));
+});
+
+Deno.test("a transliterated channel alias searches the event instead of the indexed page cursor", async () => {
+  const root = "https://daily.example.org/story", title = "Опубликована стенограмма переговоров Морозовой и Петрова";
+  const channel = "https://t.me/s/kovalskinews?q=" + encodeURIComponent("Морозовой"), post = "https://t.me/kovalskinews/12345";
+  const page = readPage('<article><h1>' + title + '</h1><p>Об этом сообщил корреспондент Антон Ковальски в своем Telegram-канале.</p></article>', root, { url: root });
+  const requests: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    tavily: async (_q, _w, _d, domains) => domains?.includes("t.me") ?
+      [811, 955].map(n => ({ url: "https://t.me/s/kovalskinews?before=" + n, title: "KovalskiNews" })) : [],
+    openArticle: async c => {
+      requests.push(c.url);
+      if (c.url === root) return page;
+      if (c.url === channel) return { ...metadataPage(c), listing: true as const, links: [{
+        url: post, label: title, publishedHint: "2026-12-02T14:10:00Z", evidence: title, kind: "related" as const,
+      }] };
+      return readPage('<article><h1>' + title + '</h1><p>' + title + '</p></article>', c.url, c);
+    } });
+  equal(requests.filter(url => url === channel).length, 1);
+  ok(!requests.some(url => url.includes("before="))); ok(result.entries.some(row => row.url === post));
+  ok(!result.entries.some(row => row.url === channel));
+});
+
+Deno.test("after a full pass, a publisher attribution on a discovered card is read before fresh coverage", async () => {
+  const source = "https://publisher.example.org/story";
+  const urls = Array.from({ length: 12 }, (_, i) => "https://desk" + i + ".example.org/story");
+  const links = urls.map(url => ({ url, title: task, excerpt: task }));
+  const opened: string[] = [];
+  const a = { ...adapters, tavily: async () => links,
+    openArticle: async (c: { url: string }) => {
+      opened.push(c.url);
+      const citation = c.url === urls[0] ? '<p>Информацию приводит французский портал <a href="' + source + '">Journal du soir</a>.</p>' : "";
+      return readPage('<article><h1>' + task + '</h1><p>' + task + '</p>' + citation + '</article>', c.url, c);
+    } };
+  const first = await trace(input, async () => {}, a);
+  equal(first.entries.length, 7); ok(!opened.includes(source));
+  opened.length = 0;
+  const next = await trace(input, async () => {}, a, undefined, structuredClone(first._session));
+  equal(opened[0], source); ok(next.entries.some(p => p.url === source));
+});
+
+Deno.test("a readable channel listing with no event-period post is eligible for dated recovery", async () => {
+  const channel = "https://t.me/harbor_news", post = channel + "/42";
+  const root = "https://press.example.org/story";
+  const body = readPage(`<article><h1>${task}</h1><p>According to <a href="${channel}">Harbor News</a>, ${task}.</p></article>`, root, { url: root });
+  const listing = { ...metadataPage({ url: channel }), listing: true as const, links: [] };
+  let recovered = false;
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async c => c.url === root ? body : c.url === channel ? listing : readPage(`<article><h1>${task}</h1><p>${task}</p></article>`, post, c),
+    reserveRead: async (candidate, old, _deadline, _session, _save, through, from) => {
+      if (candidate.url !== channel) return old;
+      equal([from, through], [input.window.from, input.window.through]); recovered = true;
+      return { ...listing, links: [{ url: post, label: task, evidence: task, publishedHint: "2026-12-02T12:00:00Z", kind: "related" as const }] };
+    } });
+  ok(recovered); ok(result.entries.some(entry => entry.url === post)); ok(!result.entries.some(entry => entry.url === channel));
+});
+
+Deno.test("a translation with a neutral headline is linked to a dated document through an editorial credit", async () => {
+  const root = "https://daily.example.org/notice", doc = "https://papers.example.org/Morozova-and-Petrov-transcript";
+  const translation = "https://weekly.example.org/a-local-view";
+  const dates: string[] = [];
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async candidate => {
+      const html = candidate.url === root
+        ? '<h1>Опубликована стенограмма разговора Морозовой и Петрова</h1><p>Текст появился в польских изданиях.</p>'
+        : candidate.url === doc ? '<h1>Morozova and Petrov transcript</h1><p>' + 'A published version of the conversation between Elena Morozova and Ivan Petrov. '.repeat(5) + '</p>'
+        : '<h1>Lokalna perspektywa</h1><p>Rozmowa Eleny Mo\u00adro\u00adzovej i Ivana Pe\u00adtrova.</p><p>Na podstawie: <a href="' + doc + '">Tekst oryginalny</a></p>';
+      return readPage('<article><meta property="article:published_time" content="2026-12-0' + (candidate.url === doc ? "1" : "2") + 'T10:00:00Z">' + html + '</article>', candidate.url, candidate);
+    },
+    brightSearch: async (_q, _c, window, _limit, count) => { count(); dates.push(window.through!); return { hits: [{ url: doc, title: "Transcript of Morozova and Petrov" }], failures: 0 }; },
+    tavily: async (query, window) => query.includes('"papers.example.org"')
+      ? (dates.push(window.through!), [{ url: translation, title: "Lokalna perspektywa", excerpt: "Rozmowa Eleny Morozovej i Ivana Petrova." }])
+      : [{ url: root, title: "Elena Morozova and Ivan Petrov" }],
+  });
+  equal(dates, ["2026-12-01", "2026-12-03"]);
+  const a = result.entries.find(e => e.url === translation), b = result.entries.find(e => e.url === doc);
+  ok(a && b && result.provenance?.edges.some(e => e.fromId === a.id && e.toId === b.id && e.basis === "attribution" && e.evidence.includes("Na podstawie")));
+});
+
+Deno.test("an explicitly linked missing document is recovered even with an uninformative link label", async () => {
+  const root = "https://weekly.example.org/story", original = "https://library.example.org/source-page";
+  const result = await trace({ ...input, task: root }, async () => {}, { ...adapters,
+    openArticle: async candidate => candidate.url === root
+      ? readPage('<article><h1>' + task + '</h1><p>' + task + ' appeared <a href="' + original + '">here</a>.</p></article>', root, candidate)
+      : metadataPage(candidate, "unavailable"),
+    reserveRead: async (candidate, old, _deadline, _session, _save, _through, _from, context) => {
+      if (candidate.url !== original) return old;
+      equal(context?.cited, true);
+      return { ...readPage('<article><h1>' + task + '</h1><p>Published document on the summit transcript.</p></article>', original, candidate),
+        published: "2026-12-01T08:00:00Z", accessProof: { method: "archive", capturedAt: "2026-12-05T12:00:00Z", checkedAt: "2026-12-11T10:00:00Z", url: "https://web.archive.org/web/20261205120000/" + original } };
+    },
+  });
+  equal(result.diagnostics?.rejected.some(row => row.url === original), false);
+  ok(result.entries.some(e => e.url === original && e.accessProof?.method === "archive" && e.published?.startsWith("2026-12-01")));
+});
+
+Deno.test("an early hit found at the parse limit retains its translation search on continuation", async () => {
+  const root = "https://desk.example.org/story";
+  const doc = "https://documents.example.org/Morozova-and-Petrov-transcript";
+  const title = "Опубликована стенограмма разговора Морозовой и Петрова";
+  const seed = readPage('<article><h1>' + title + '</h1><p>Текст появился в польских изданиях.</p></article>', root, { url: root });
+  const queries: string[] = [];
+  const request = { ...input, task: root };
+  const providers: NonNullable<Parameters<typeof trace>[2]> = {
+    ...adapters,
+    eventModel: async () => ({ queries: ["Morozova Petrov meeting", "Morozova Petrov talks", "Morozova Petrov summit"] }),
+    openArticle: async (candidate, _deadline, budget) => {
+      if (candidate.url === root) {
+        return { ...seed, published: "2026-12-02T04:00:00Z", sourceMentions: [
+          { name: "Harbor Post", evidence: "According to Harbor Post" },
+          { name: "North Daily", evidence: "According to North Daily" },
+        ] };
+      }
+      if (candidate.url === doc) return { ...seed, url: doc, access: "readable", published: "2026-12-01T07:00:00Z" };
+      budget?.record(600);
+      return metadataPage(candidate);
+    },
+    tavily: async query => {
+      queries.push(query);
+      if (query.startsWith("Harbor Post")) return [];
+      if (query.startsWith("North Daily")) return [{ url: "https://north.example.org/article" }];
+      return [{ url: root, title: "Elena Morozova and Ivan Petrov discussed the summit" }];
+    },
+    brightSearch: async (_queries, _country, _window, _limit, count) => {
+      count();
+      return { hits: [{ url: doc, title: "Morozova and Petrov transcript" }], failures: 0 };
+    },
+  };
+  const first = await trace(request, async () => {}, providers);
+  ok(first.continuation?.available);
+  equal(queries.length, 4);
+  const second = await trace(request, async () => {}, providers, undefined, first._session);
+  equal(queries.filter(q => q.includes('"documents.example.org"')).length, 1);
+  ok(second.entries.some(entry => entry.url === doc));
+  equal(second.diagnostics?.queries.filter(q => q.provider === "bright" && q.query.includes("transkrypcja")).length, 1);
+  ok(second.search.brightData <= 2);
+});
+
+Deno.test("single-day regional circulation verifies a neutral headline and follows its citation without a web hit", async () => {
+  const root = "https://desk.example.ru/story", report = "https://journal.example.org/new-rules";
+  const original = "https://office.example.org/Morozova-and-Petrov-declaration";
+  const day = "2026-12-02", published = day + "T12:10:00Z";
+  const seed = { ...readPage("<article><h1>Заявление Морозовой и Петрова</h1><p>О встрече написали польские издания.</p></article>", root, {url:root}), published };
+  const checked: string[] = [];
+  const result = await trace({ ...input, task: root, window: { from: day, through: day } }, async () => {}, {
+    ...adapters, eventModel: async () => ({ queries: ["Elena Morozova and Ivan Petrov declaration"] }),
+    publisherSearch: async (markets, names, date) => {
+      equal([markets, names, date], [["pl"], "Morozova Petrov", day]);
+      checked.push(names); return [report, "https://journal.example.org/unrelated"];
+    },
+    openArticle: async c => {
+      if (c.url === root) return seed;
+      const text = c.url.endsWith("unrelated") ? "A new timetable was issued." : "Morozova and Petrov met.";
+      return { ...seed, url: c.url, title: c.url === original ? "Morozova and Petrov declaration" : "New rules",
+        text, excerpt: text, access: "readable", links: c.url === original ? [] :
+          [{url:original,kind:"citation",label:"Office",evidence:"According to the office"}] };
+    },
+  });
+  equal(checked, ["Morozova Petrov"]);
+  equal(result.entries.map(e => e.url).sort(), [root, report, original].sort());
+  ok(result.provenance?.edges.some(edge => edge.basis === "attribution"));
 });

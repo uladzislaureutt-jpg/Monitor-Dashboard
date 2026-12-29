@@ -40,9 +40,25 @@ const letters: Record<string, string> = {
   а:"a",б:"b",в:"v",г:"g",ґ:"g",д:"d",е:"e",ё:"e",ж:"zh",з:"z",и:"i",і:"i",й:"i",к:"k",л:"l",м:"m",
   н:"n",о:"o",п:"p",р:"r",с:"s",т:"t",у:"u",ў:"u",ф:"f",х:"h",ц:"ts",ч:"ch",ш:"sh",щ:"sh",ы:"y",э:"e",ю:"yu",я:"ya",ь:"",ъ:"",
 };
+function latinName(word: string) {
+  return words(word).join("").replace(/[а-яёіўґ]/gu, letter => letters[letter] ?? letter)
+    .normalize("NFKD").replace(/\p{M}/gu, "");
+}
+
+// Discovery hint only. A handle can resemble an author's surname without proving authorship.
+export function matchesChannelName(name: string, handle: string, title: string) {
+  const surname = latinName(words(name).at(-1) || "");
+  return surname.length >= 4 && (latinName(handle).includes(surname) || latinName(title).includes(surname));
+}
+
+export function channelSearchTerm(topic: string) {
+  const names = [...topic.matchAll(/\p{Lu}[\p{Ll}\p{M}]{2,}/gu)].filter(m => !genericNames.has(m[0].toLowerCase()));
+  return (names.find(m => m.index !== 0) || names[0])?.[0] || null;
+}
+
 function nameKey(word: string) {
-  const latin = words(word).join("").replace(/[а-яёіўґ]/gu, letter => letters[letter] ?? letter)
-    .normalize("NFKD").replace(/\p{M}/gu, "").replace(/^eu(?=[^aeiouy])/, "ev").replace(/th/g, "t").replace(/c/g, "k");
+  const latin = latinName(word)
+    .replace(/^eu(?=[^aeiouy])/, "ev").replace(/th/g, "t").replace(/c/g, "k");
   const consonants = latin.replace(/[aeiouy]/g, "");
   return consonants.length >= 2 ? consonants.slice(0, 3) : latin;
 }
@@ -51,6 +67,29 @@ function namedGroups(task: string) {
   return [...task.matchAll(/\p{Lu}[\p{Ll}\p{M}]{2,}(?:\s+\p{Lu}[\p{Ll}\p{M}]{2,})*/gu)]
     .map(match => words(match[0]).filter(word => !genericNames.has(word)))
     .filter(group => group.length).map(group => group.map(nameKey));
+}
+
+// Use spellings seen in search results only to build a query; the publisher's page
+// must still pass matchesEvent. A surname given as part of a full name in a source
+// takes precedence over a different machine-transliterated headline spelling.
+export function internationalNames(task: string, titles: string[]) {
+  const scores = new Map<string, number>();
+  for (const title of titles.slice(0, 24)) {
+    const inText = new Map<string, number>();
+    for (const match of title.slice(0, 900).matchAll(/(?<!\p{L})\p{Lu}[\p{Ll}\p{M}’'-]{2,}/gu)) {
+      const name = match[0]; if (!/^\p{Script=Latin}/u.test(name)) continue;
+      const full = /\p{Lu}[\p{Ll}\p{M}’'-]{2,}\s+$/u.test(title.slice(Math.max(0, match.index - 45), match.index));
+      inText.set(name, Math.max(inText.get(name) || 0, full ? 4 : 1));
+    }
+    for (const [name, weight] of inText) scores.set(name, (scores.get(name) || 0) + weight);
+  }
+  const ordered = [...scores].sort((a,b) => b[1] - a[1]).map(([name]) => name);
+  const names = new Set<string>();
+  for (const group of namedGroups(task)) {
+    const name = ordered.find(word => group.includes(nameKey(word)));
+    if (name) names.add(name);
+  }
+  return names.size >= 2 ? [...names].slice(0, 3) : [];
 }
 
 // A translated discovery query may share names but no lexical stems with its seed.
@@ -143,4 +182,3 @@ export function attributedSummary(claims: ReportedClaim[], entries: EvidenceEntr
     ? `${source.publisher} паведамляе: «${claim.excerpt}». Незалежнае пацвярджэнне гэтага сцвярджэння ў гэтым запуску не ўстаноўлена.`
     : `${source.publisher} сообщает: «${claim.excerpt}». Независимое подтверждение этого утверждения в данном запуске не установлено.`;
 }
-

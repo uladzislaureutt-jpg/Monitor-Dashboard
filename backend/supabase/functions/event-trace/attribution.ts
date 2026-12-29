@@ -20,7 +20,8 @@ export function isShareLink(value: string) {
 export function directAttribution(context: string, label: string): boolean {
   const offset = context.toLocaleLowerCase().indexOf(label.toLocaleLowerCase()); if (offset < 0) return false;
   const before = context.slice(Math.max(0, offset - 100), offset), after = context.slice(offset + label.length, offset + label.length + 80);
-  return /(?:источник\s*:|крыніца\s*:|джерело\s*:|źródło\s*:|source\s*:|according to|reported by|first reported by|citing|по данным|по сообщению|со ссылкой на|как сообщает|как пишет|як паведамляе|паводле|selon|d[’']après|według|laut|seg[uú]n|secondo|за даними|据)\s*[«“"']?\s*$/iu.test(before) ||
+  return /(?:источник\s*:|крыніца\s*:|джерело\s*:|źródło\s*:|na podstawie\s*:|based on\s*:|source\s*:|according to|reported by|first reported by|citing|по данным|по сообщению|со ссылкой на|как сообщает|как пишет|як паведамляе|паводле|selon|d[’']après|według|laut|seg[uú]n|secondo|за даними|据)\s*[«“"']?\s*$/iu.test(before) ||
+    /(?:приводит|сообщает|пишет|опубликовал[аи]?)\s+(?:[\p{Ll}-]+\s+){0,2}(?:портал|издание|агентство|телеканал|газета|газетой|редакция|корреспондент)\s+[«“"']?\s*$/iu.test(before) ||
     /^\s*[»”"']?\s*[,—–-]?\s*(?:сообщил[аи]?|сообщает|пишет|паведаміў|reports?\b|reported\b|revealed\b|a rapporté|berichtet|poinformowa[łl]|によると|报道)/iu.test(after) ||
     /^(?:source|источник|крыніца|сообщает|revealed|reported|published|original source)$/iu.test(label);
 }
@@ -32,7 +33,8 @@ function sourceName(value: string) {
   const text = clean(value, 150).replace(/^[«“"'\s]+|[»”"'\s]+$/gu, "");
   if (/https?:\/\//i.test(text)) return null;
   // A role may precede a named reporter, agency, organisation or account.
-  const proper = text.match(/[@\p{Lu}][\p{L}\p{M}\d@.'’\-]*(?:\s+[\p{Lu}][\p{L}\p{M}\d.'’\-]*){0,4}/gu);
+  const identity = text.split(/\s+(?:в\s+(?:(?:сво[её]м|личном)\s+)?(?:Telegram|Телеграм)[- ]канале|on\s+(?:(?:his|her|their)\s+)?Telegram)(?=\s|[.,;:]|$)/iu)[0];
+  const proper = identity.match(/[@\p{Lu}][\p{L}\p{M}\d@.'’\-]*(?:\s+[\p{Lu}][\p{L}\p{M}\d.'’\-]*){0,4}/gu);
   const role = /корреспондент|журналист|военкор|reporter|correspondent|journalist/iu.test(text);
   const name = proper?.at(role ? -1 : 0) || (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{M}]{2,60}$/u.test(text) ? text : null);
   return name && name.length >= 2 && !/^(?:Он|Она|Они|Как|Это|The|This|We|В|На|По)$/u.test(name) ? clean(name, 100) : null;
@@ -91,6 +93,17 @@ export function sourceIdentity(mention: SourceMention, page: { publisher: string
   const reporter = /корреспондент|журналист|военкор|reporter|correspondent|journalist/iu.test(mention.evidence) &&
     !generic.test(last) && found.some(word => matches(word, last));
   return exact || full || reporter ? clean(identity, 200) : null;
+}
+
+// The label can be just "Telegram". Only an explicit possessive byline
+// immediately next to that label identifies the author of the linked post.
+export function telegramByline(label: string, evidence: string) {
+  if (!/^(?:telegram|телеграм)(?:[- ]канал[ае]?)?$/iu.test(label)) return null;
+  const offset = evidence.indexOf(label);
+  if (offset < 0 || evidence.lastIndexOf(label) !== offset) return null;
+  const before = evidence.slice(0, offset);
+  const match = before.match(/(?:^|[\s,«“])([\p{Lu}][\p{Ll}’'-]+(?:\s+[\p{Lu}][\p{Ll}’'-]+){0,2})\s+в\s+(?:сво[её]м|личном)\s+$/u);
+  return match?.[1].replace(/^(?:Вчера|Сегодня|Ранее|Позже|Затем|Утром|Вечером)\s+/u, "") ?? null;
 }
 
 export function hasSharedPassage(first: string, second: string) {

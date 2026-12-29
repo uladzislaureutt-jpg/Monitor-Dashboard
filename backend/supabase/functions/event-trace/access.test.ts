@@ -93,3 +93,23 @@ Deno.test("a known Apify run survives a crash between saving its start response 
     equal(page.accessProof?.runId, "ExistingRunId12345");
   } finally { globalThis.fetch = oldFetch; if (oldKey === undefined) Deno.env.delete("APIFY_API_KEY"); else Deno.env.set("APIFY_API_KEY", oldKey); }
 });
+
+Deno.test("the third archive lookup remains available for a cited URL on a later pass", async () => {
+  const previous = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async target => {
+    const url = new URL(String(target));
+    if (url.hostname !== "archive.org") throw Error("Unexpected request");
+    calls.push(url.searchParams.get("url")!);
+    return Response.json({ archived_snapshots: {} });
+  };
+  try {
+    const session = createSession("archive-priority");
+    for (const [path, cited] of [["one", false], ["two", false], ["three", false], ["original", true]] as const) {
+      const url = "https://paper.example.org/" + path;
+      const page = { ...metadataPage({ url }, "unavailable"), transport: { phase: "complete" as const, status: 404, milliseconds: 1 } };
+      await reserveRead({ url }, page, Date.now() + 10000, session, async () => {}, null, null, { topic: "News report", variants: [], cited });
+    }
+    equal(calls.map(url => new URL(url).pathname), ["/one", "/two", "/original"]);
+  } finally { globalThis.fetch = previous; }
+});
