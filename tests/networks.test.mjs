@@ -296,3 +296,90 @@ test("the app retains the producer's four additional pages of ranked reviews", (
   assert.deepEqual(selected.map((row) => row.operator_review_rank),
     Array.from({ length: 50 }, (_, i) => i + 1));
 });
+
+import { reconcileProjection, cloudCopyIsFresh, canonicalCloudJson } from "../src/cloudProjectionCache.ts";
+test("versioned projection fetches only changed rows, removes expired rows and fails closed on invalid manifests", async () => {
+  const rev = (n, updated_at = now) => ({item_id:"tiktok:"+String(n).padStart(10,"0"), updated_at});
+  const first = [rev(1),rev(2)];
+  let batchCalls = [];
+  const read = async keys => {batchCalls.push(keys); return keys.map(key => ({...first.find(r=>r.item_id===key), payload:"mock"}));};
+  let cache = await reconcileProjection(new Map(),first,read);
+  assert.equal(batchCalls.length,1);
+  batchCalls=[];
+  cache=await reconcileProjection(cache,first,read);
+  assert.equal(batchCalls.length,0);
+  const second=[rev(2,"2026-11-02T08:00:00Z"),rev(3)];
+  cache=await reconcileProjection(cache,second,async keys=>{batchCalls.push(keys);return second.filter(r=>keys.includes(r.item_id));});
+  assert.deepEqual([...cache.keys()],second.map(r=>r.item_id));
+  assert.deepEqual(batchCalls,[second.map(r=>r.item_id)]);
+  await assert.rejects(reconcileProjection(cache,[rev(2),rev(2)],read),/INVALID_MANIFEST/);
+  await assert.rejects(reconcileProjection(new Map(),[rev(1)],async()=>[rev(3)]),/INVALID_PAYLOAD/);
+  assert.equal(cloudCopyIsFresh("2026-11-02T07:00:00Z",Date.parse("2026-11-09T07:00:00Z")),false);
+  assert.equal(cloudCopyIsFresh("2026-11-02T07:00:01Z",Date.parse("2026-11-09T07:00:00Z")),true);
+  assert.equal(cloudCopyIsFresh("not a date"),false);
+  assert.equal(canonicalCloudJson({b:2,a:1}),canonicalCloudJson({a:1,b:2}));
+});
+
+test("actual TikTok client reopens and polls with metadata only; expired uploads never sent", async () => {
+  // All transport is a local mock. No actual credentials or data.
+  const store = new Map();
+  const oldStorage = globalThis.localStorage, oldFetch=globalThis.fetch;
+  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:key=>store.get(key)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}});
+  const {downloadTikTokCloud, uploadTikTokFinalCards, clearTikTokCloudCache}=await import("../src/tiktokCloudSync.ts");
+  const setSession=(id)=>store.set("monitor-workroom-network-session-v1",JSON.stringify({userId:id,accessToken:"mock-token",refreshToken:"mock-token",expiresAt:Date.now()+3600000}));
+  setSession("test-account");
+  const freshAt=new Date(Date.now()-3600000).toISOString();
+  const staleAt=new Date(Date.now()-8*86400000).toISOString();
+  const a={...card("1000000001"),generated_at:freshAt},b={...card("1000000002"),generated_at:freshAt};
+  const stale={...card("1000000003"),generated_at:staleAt};
+  const makeRow=(c,revision=freshAt)=>({item_id:c.item_id,updated_at:revision,card:c});
+  let rows=[makeRow(a),makeRow(b)];
+  let decisions=[{item_id:b.item_id,updated_at:freshAt,flagged:true,deleted:false,operator_section:null}];
+  const calls=[];
+  globalThis.fetch=async(input,options={})=>{
+    const url=new URL(input), table=url.pathname.split("/").at(-1), projection=url.searchParams.get("select")||"";
+    calls.push({table,projection,method:options.method||"GET",body:options.body});
+    assert.equal(options.headers.Authorization,"Bearer mock-token");
+    if(table==="tiktok_upsert_cards")return Response.json(1);
+    let list=table==="tiktok_network_cards"?rows:decisions;
+    if(table==="tiktok_network_cards")assert.match(url.searchParams.get("cloud_expires_at"),/^gt\./);
+    const filter=url.searchParams.get("item_id");
+    if(filter?.startsWith("in.("))list=list.filter(r=>filter.slice(4,-1).split(",").includes(r.item_id));
+    else if(filter?.startsWith("gt."))list=list.filter(r=>r.item_id>filter.slice(3));
+    if(projection==="item_id,updated_at")list=list.map(({item_id,updated_at})=>({item_id,updated_at}));
+    return Response.json(list);
+  };
+  try {
+    clearTikTokCloudCache();
+    let out=await downloadTikTokCloud();
+    assert.equal(out.cards.length,2);
+    assert.deepEqual(out.moderation.flagged,[b.item_id]);
+    assert.equal(calls.filter(c=>c.projection.endsWith(",card")).length,1);
+    calls.length=0;
+    for(let i=0;i<95;i++)await downloadTikTokCloud();
+    assert.equal(calls.length,190);
+    assert(calls.every(c=>c.projection==="item_id,updated_at"));
+    calls.length=0;
+    rows=[makeRow({...b,title:"changed"},new Date().toISOString())];
+    decisions=[];
+    out=await downloadTikTokCloud();
+    assert.equal(out.cards.length,1);
+    assert.equal(out.cards[0].title,"changed");
+    assert.deepEqual(out.moderation.flagged,[]);
+    assert.equal(calls.filter(c=>c.projection.endsWith(",card")).length,1);
+    calls.length=0;
+    await uploadTikTokFinalCards([a,b,stale]);
+    await uploadTikTokFinalCards([a,b,stale]);
+    const writes=calls.filter(c=>c.table==="tiktok_upsert_cards");
+    assert.equal(writes.length,1);
+    assert.equal(JSON.parse(writes[0].body).p_cards.length,2);
+    assert(!writes[0].body.includes(stale.item_id));
+    calls.length=0;
+    setSession("other-test-account");
+    await downloadTikTokCloud();
+    assert.equal(calls.filter(c=>c.projection.endsWith(",card")).length,1);
+  } finally {
+    clearTikTokCloudCache(); globalThis.fetch=oldFetch;
+    Object.defineProperty(globalThis,"localStorage",{configurable:true,value:oldStorage});
+  }
+});
