@@ -7,9 +7,15 @@ export type CloudRow<T>={
 };
 export type CloudRevision={revision:number;updated_at:string};
 export type SyncBaseline={revision:number;fingerprint:string;updatedAt?:string};
+// Only a deterministic merge conflict is memoized, not a network/CAS failure.
+// No draft bodies are stored here and the accepted baseline stays unchanged.
+export type SyncConflictMemo={
+  localFingerprint:string;baselineFingerprint:string;remoteBaseline:SyncBaseline;
+  detail:string;
+};
 export type SyncOutcome<T>={
   kind:"uploaded"|"downloaded"|"merged"|"unchanged"|"conflict";
-  payload:CloudWorkspaces<T>;baseline:SyncBaseline;detail?:string;
+  payload:CloudWorkspaces<T>;baseline:SyncBaseline;detail?:string;conflictMemo?:SyncConflictMemo;
 };
 export const CLOUD_LIMIT_BYTES=4_800_000;
 const MAX_ITEMS=30;
@@ -170,11 +176,17 @@ function conflicted<T>(local:CloudWorkspaces<T>,base:SyncBaseline,detail:string)
   return {kind:"conflict",payload:local,baseline:base,detail};
 }
 export async function syncCloudWithTransport<T>(local:CloudWorkspaces<T>,
-  baseline:SyncBaseline|null,transport:CloudSyncTransport<T>):Promise<SyncOutcome<T>>{
+  baseline:SyncBaseline|null,transport:CloudSyncTransport<T>,
+  conflictMemo?:SyncConflictMemo|null):Promise<SyncOutcome<T>>{
   const localFp=fingerprint(local);
-  if(baseline&&baseline.updatedAt){
+  const baselineFp=fingerprint(baseline);
+  if(conflictMemo||baseline?.updatedAt){
     const head=await transport.inspect();
-    if(head&&sameRevision(baseline,head)){
+    if(head&&conflictMemo&&conflictMemo.localFingerprint===localFp&&
+      conflictMemo.baselineFingerprint===baselineFp&&sameRevision(conflictMemo.remoteBaseline,head)){
+      return {...conflicted(local,baseline||conflictMemo.remoteBaseline,conflictMemo.detail),conflictMemo};
+    }
+    if(head&&baseline&&sameRevision(baseline,head)){
       if(baseline.fingerprint===localFp)return {kind:"unchanged",payload:local,baseline};
       const saved=await transport.write(head.revision,local,head.updated_at);
       if(saved)return {kind:"uploaded",payload:local,baseline:acceptedBase(saved,local)};
@@ -204,7 +216,11 @@ export async function syncCloudWithTransport<T>(local:CloudWorkspaces<T>,
     return conflicted(local,baseline,"Облачная версия изменилась одновременно с локальной. Повторите синхронизацию.");
   }
   const merged=mergeCloudPayload(local,remote.payload);
-  if(!merged.value)return conflicted(local,baseline||remoteBase,merged.reason||"Облачные изменения требуют ручной проверки.");
+  if(!merged.value){
+    const detail=merged.reason||"Облачные изменения требуют ручной проверки.";
+    return {...conflicted(local,baseline||remoteBase,detail),
+      conflictMemo:{localFingerprint:localFp,baselineFingerprint:baselineFp,remoteBaseline:remoteBase,detail}};
+  }
   if(fingerprint(merged.value)===remoteFp)
     return {kind:"downloaded",payload:remote.payload,baseline:remoteBase};
   const saved=await transport.write(remote.revision,merged.value,remote.updated_at);
