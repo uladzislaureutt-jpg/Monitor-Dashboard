@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {mergeCloudPayload,fingerprint,CLOUD_LIMIT_BYTES,isNonemptyWorkspace} from "./wReviewCloudCore.ts";
+import {mergeCloudPayload,fingerprint,CLOUD_LIMIT_BYTES,isNonemptyWorkspace,syncCloudWithTransport} from "./wReviewCloudCore.ts";
 const item=(id,text="text")=>({id,title:"Статья "+id,source:"CNN",region:"США",
   url:"https://example.org/"+id,sourceText:text,editorialText:text,
   evidence:"P01:E01",evidenceData:{records:[],version:2},evidenceContract:6});
@@ -102,4 +102,119 @@ test("sync is per authenticated account with offline checkpoint and strict RLS",
  assert.ok(sql.includes("revoke all on public.w_review_cloud_state from anon"));
  assert.ok(CLOUD_LIMIT_BYTES<=4_800_000);
  assert.equal(isNonemptyWorkspace(empty()),false);
+});
+
+function mockCloud(initial){
+ let row=initial, calls=[], failCAS=false;
+ let transport={
+  async inspect(){calls.push("inspect");return row?{revision:row.revision,updated_at:row.updated_at}:null;},
+  async read(){calls.push("read");return row?structuredClone(row):null;},
+  async write(revision,payload,expectedUpdatedAt){
+   calls.push("write");
+   if(failCAS||revision===0&&row||revision>0&&(!row||row.revision!==revision||row.updated_at!==expectedUpdatedAt))return null;
+   row={revision:revision+1,payload:structuredClone(payload),updated_at:"time-"+(revision+1)};
+   return {revision:row.revision,updated_at:row.updated_at};
+  }
+ };
+ return {transport,calls,setCASFailure(){failCAS=true;},setRow(next){row=next;},row(){return row;}};
+}
+const syncBase=(row)=>({revision:row.revision,updatedAt:row.updated_at,fingerprint:fingerprint(row.payload)});
+const sampleRow=(payload,revision=1,updated_at="time-"+revision)=>({revision,payload,updated_at});
+test("unchanged polls are metadata only, including repeated polls and reopen with a saved baseline",async()=>{
+ const row=sampleRow(slots([[0,[item("big","x".repeat(100_000))],"Обзор"]]));
+ const mock=mockCloud(row);const base=syncBase(row);
+ for(let i=0;i<5;i++){
+  const outcome=await syncCloudWithTransport(row.payload,base,mock.transport);
+  assert.equal(outcome.kind,"unchanged");
+  assert.deepEqual(outcome.baseline,base);
+ }
+ assert.deepEqual(mock.calls,Array(5).fill("inspect"));
+});
+test("local edits at the same remote revision upload by CAS without download",async()=>{
+ const row=sampleRow(slots([[0,[item("old")],"Обзор"]]));
+ const mock=mockCloud(row);
+ const local=slots([[0,[item("old"),item("new")],"Обзор"]]);
+ const result=await syncCloudWithTransport(local,syncBase(row),mock.transport);
+ assert.equal(result.kind,"uploaded");
+ assert.deepEqual(mock.calls,["inspect","write"]);
+ assert.deepEqual(mock.row().payload,local);
+ assert.equal(result.baseline.revision,2);
+ assert.equal(result.baseline.updatedAt,"time-2");
+});
+test("changed remote downloads once and new baseline stops repeated full downloads",async()=>{
+ const first=sampleRow(slots([])),next=sampleRow(slots([[0,[item("new")],"Тема"]]),2);
+ const mock=mockCloud(next);
+ const result=await syncCloudWithTransport(first.payload,syncBase(first),mock.transport);
+ assert.equal(result.kind,"downloaded");
+ assert.deepEqual(mock.calls,["inspect","read"]);
+ assert.deepEqual(result.payload,next.payload);
+ const second=await syncCloudWithTransport(result.payload,result.baseline,mock.transport);
+ assert.equal(second.kind,"unchanged");
+ assert.deepEqual(mock.calls,["inspect","read","inspect"]);
+});
+test("concurrent write conflict remains fail-closed without reading stale full payload",async()=>{
+ const old=sampleRow(slots([])),local=slots([[0,[item("new")],"Тема"]]);
+ const mock=mockCloud(old);mock.setCASFailure();
+ const result=await syncCloudWithTransport(local,syncBase(old),mock.transport);
+ assert.equal(result.kind,"conflict");
+ assert.deepEqual(mock.calls,["inspect","write"]);
+ assert.deepEqual(mock.row(),old);
+ assert.deepEqual(result.payload,local);
+});
+test("simultaneous independent changes still merge both article pools",async()=>{
+ const first=sampleRow(slots([[0,[item("shared")],"Тема"]]));
+ const local=slots([[0,[item("shared"),item("local")],"Тема"]]);
+ const remote=sampleRow(slots([[0,[item("shared"),item("remote")],"Тема"]]),2);
+ const mock=mockCloud(remote);
+ const result=await syncCloudWithTransport(local,syncBase(first),mock.transport);
+ assert.equal(result.kind,"merged");
+ assert.deepEqual(mock.calls,["inspect","read","write"]);
+ assert.deepEqual(mock.row().payload.slots[0].items.map(x=>x.id).sort(),["local","remote","shared"]);
+});
+test("legacy revision-only baseline reads once then gains server timestamp",async()=>{
+ const row=sampleRow(slots([[0,[item("old")],"Тема"]]));
+ const mock=mockCloud(row);
+ const result=await syncCloudWithTransport(row.payload,{revision:row.revision,fingerprint:fingerprint(row.payload)},mock.transport);
+ assert.equal(result.kind,"unchanged");
+ assert.deepEqual(mock.calls,["read"]);
+ assert.equal(result.baseline.updatedAt,row.updated_at);
+ await syncCloudWithTransport(result.payload,result.baseline,mock.transport);
+ assert.deepEqual(mock.calls,["read","inspect"]);
+});
+test("first connection creates when absent, never downloads on the next unchanged poll",async()=>{
+ const local=slots([[0,[item("new")],"Тема"]]);
+ const mock=mockCloud(null);
+ const result=await syncCloudWithTransport(local,null,mock.transport);
+ assert.equal(result.kind,"uploaded");
+ assert.deepEqual(mock.calls,["read","write"]);
+ await syncCloudWithTransport(result.payload,result.baseline,mock.transport);
+ assert.deepEqual(mock.calls,["read","write","inspect"]);
+});
+test("recreated row with reused revision and different timestamp is not considered unchanged",async()=>{
+ const old=sampleRow(slots([])),recreated=sampleRow(slots([[0,[item("new")],"Тема"]]),1,"recreated");
+ const mock=mockCloud(recreated);
+ const result=await syncCloudWithTransport(old.payload,syncBase(old),mock.transport);
+ assert.equal(result.kind,"downloaded");
+ assert.deepEqual(mock.calls,["inspect","read"]);
+ assert.deepEqual(result.payload,recreated.payload);
+});
+test("transport probes/writes request only metadata and hidden background tabs skip polling",()=>{
+ const net=readFileSync(new URL("./wReviewCloud.ts",import.meta.url),"utf8");
+ const ui=readFileSync(new URL("./views/WReviewView.tsx",import.meta.url),"utf8");
+ const probe=net.slice(net.indexOf("async function fetchCloudRevision"),net.indexOf("export async function writeCloud"));
+ const write=net.slice(net.indexOf("export async function writeCloud"),net.indexOf("export async function syncCloudOnce"));
+ assert.match(probe,/select:"revision,updated_at"/);
+ assert.doesNotMatch(probe,/select:"[^"]*payload/);
+ assert.match(write,/select=revision,updated_at/);
+ assert.match(write,/select:"revision,updated_at"/);
+ assert.match(write,/params.set\("updated_at","eq."\+expectedUpdatedAt\)/);
+ assert.doesNotMatch(write,/select:"[^"]*payload/);
+ assert.match(ui,/if\(!document.hidden\)void syncNow/);
+ // A newer edit must abort before accepting unseen remote state.
+ assert.ok(ui.indexOf("fingerprint(latestPayload)!==originalFingerprint")<
+   ui.indexOf("baselineRef.current=outcome.baseline"));
+ assert.ok(ui.indexOf("localStorage.setItem(accountKey(userId),JSON.stringify(before))")<
+   ui.indexOf("syncCloudOnce(userId,payload,baselineRef.current)"));
+ assert.ok(ui.indexOf("localStorage.setItem(accountKey(userId),JSON.stringify(next))")<
+   ui.indexOf("baselineRef.current=outcome.baseline"));
 });

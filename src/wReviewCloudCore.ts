@@ -5,7 +5,8 @@ export type CloudWorkspaces<T>={
 export type CloudRow<T>={
   revision:number;payload:CloudWorkspaces<T>;updated_at:string;
 };
-export type SyncBaseline={revision:number;fingerprint:string};
+export type CloudRevision={revision:number;updated_at:string};
+export type SyncBaseline={revision:number;fingerprint:string;updatedAt?:string};
 export type SyncOutcome<T>={
   kind:"uploaded"|"downloaded"|"merged"|"unchanged"|"conflict";
   payload:CloudWorkspaces<T>;baseline:SyncBaseline;detail?:string;
@@ -149,4 +150,64 @@ export function mergeCloudPayload<T>(local:CloudWorkspaces<T>,remote:CloudWorksp
   const slots=values.map(v=>({...v,samples,styleProfile:profile,styleContract:contract}));
   const names=remote.names.map((n,i)=>n.startsWith("Тема ")&&localNames[i]?localNames[i]:n);
   return {value:{names,slots}};
+}
+
+// The cloud row is versioned atomically. An unchanged revision is enough to
+// skip sending the large payload; only first connection/remote changes need it.
+// The timestamp additionally protects against delete/recreate of a revision.
+export type CloudSyncTransport<T>={
+  inspect:()=>Promise<CloudRevision|null>;
+  read:()=>Promise<CloudRow<T>|null>;
+  write:(revision:number,payload:CloudWorkspaces<T>,expectedUpdatedAt?:string)=>Promise<CloudRevision|null>;
+};
+function acceptedBase(row:CloudRevision,payload:CloudWorkspaces<unknown>):SyncBaseline{
+  return {revision:row.revision,fingerprint:fingerprint(payload),updatedAt:row.updated_at};
+}
+function sameRevision(base:SyncBaseline,row:CloudRevision):boolean{
+  return base.revision===row.revision&&Boolean(base.updatedAt)&&base.updatedAt===row.updated_at;
+}
+function conflicted<T>(local:CloudWorkspaces<T>,base:SyncBaseline,detail:string):SyncOutcome<T>{
+  return {kind:"conflict",payload:local,baseline:base,detail};
+}
+export async function syncCloudWithTransport<T>(local:CloudWorkspaces<T>,
+  baseline:SyncBaseline|null,transport:CloudSyncTransport<T>):Promise<SyncOutcome<T>>{
+  const localFp=fingerprint(local);
+  if(baseline&&baseline.updatedAt){
+    const head=await transport.inspect();
+    if(head&&sameRevision(baseline,head)){
+      if(baseline.fingerprint===localFp)return {kind:"unchanged",payload:local,baseline};
+      const saved=await transport.write(head.revision,local,head.updated_at);
+      if(saved)return {kind:"uploaded",payload:local,baseline:acceptedBase(saved,local)};
+      return conflicted(local,baseline,"Облачная версия изменилась одновременно с локальной. Повторите синхронизацию.");
+    }
+  }
+  // No usable baseline, or a remote change: read the complete canonical row.
+  // Do not trust the preceding revision probe for data read later.
+  let remote=await transport.read();
+  if(!remote){
+    const created=await transport.write(0,local);
+    if(created)return {kind:"uploaded",payload:local,baseline:acceptedBase(created,local)};
+    remote=await transport.read();
+    if(!remote)throw Error("W_REVIEW_SYNC_RACE_RETRY");
+  }
+  const remoteFp=fingerprint(remote.payload);
+  const remoteBase=acceptedBase(remote,remote.payload);
+  if(localFp===remoteFp)return {kind:"unchanged",payload:local,baseline:remoteBase};
+  if(baseline&&baseline.fingerprint===localFp)
+    return {kind:"downloaded",payload:remote.payload,baseline:remoteBase};
+  // Legacy baseline has revision only; preserve its former comparison for
+  // this first read, then every accepted baseline records the server timestamp.
+  if(baseline&&baseline.revision===remote.revision&&
+    (!baseline.updatedAt||baseline.updatedAt===remote.updated_at)){
+    const saved=await transport.write(remote.revision,local,remote.updated_at);
+    if(saved)return {kind:"uploaded",payload:local,baseline:acceptedBase(saved,local)};
+    return conflicted(local,baseline,"Облачная версия изменилась одновременно с локальной. Повторите синхронизацию.");
+  }
+  const merged=mergeCloudPayload(local,remote.payload);
+  if(!merged.value)return conflicted(local,baseline||remoteBase,merged.reason||"Облачные изменения требуют ручной проверки.");
+  if(fingerprint(merged.value)===remoteFp)
+    return {kind:"downloaded",payload:remote.payload,baseline:remoteBase};
+  const saved=await transport.write(remote.revision,merged.value,remote.updated_at);
+  if(!saved)return conflicted(local,baseline||remoteBase,"Другой компьютер обновил облако во время объединения.");
+  return {kind:"merged",payload:merged.value,baseline:acceptedBase(saved,merged.value)};
 }

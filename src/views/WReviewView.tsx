@@ -232,22 +232,30 @@ export function WReviewView({ section = "review", onCloseStyle, userId }: { sect
     const payload:CloudWorkspaces<WState>={names:before.names,slots:before.slots};
     const originalFingerprint=fingerprint(payload);
     try{
+      // Persist this exact candidate before any network commit. A crash must
+      // not leave a newer cloud baseline paired with an older local payload.
+      localStorage.setItem(accountKey(userId),JSON.stringify(before));
       const outcome=await syncCloudOnce(userId,payload,baselineRef.current);
       if(outcome.kind==="conflict"){
         setCloudStatus({kind:"conflict",detail:outcome.detail||"На двух компьютерах обнаружены несовместимые изменения."});
         return;
       }
-      baselineRef.current=outcome.baseline;
-      localStorage.setItem(syncBaseKey(userId),JSON.stringify(outcome.baseline));
       if(outcome.kind==="downloaded"||outcome.kind==="merged"){
         const latest=latestRef.current;
         const latestPayload={names:latest.names,slots:latest.slots};
-        if(fingerprint(latestPayload)===originalFingerprint){
-          const next={...latest,names:outcome.payload.names,slots:outcome.payload.slots};
-          latestRef.current=next;
-          setWorkspaces(next);
+        if(fingerprint(latestPayload)!==originalFingerprint){
+          // Never mark a remote revision as accepted while newer local edits
+          // prevented applying that revision; the next sync must reconcile it.
+          setCloudStatus({kind:"conflict",detail:"Локальные изменения сохранены; требуется повторное согласование облачной версии."});
+          return;
         }
+        const next={...latest,names:outcome.payload.names,slots:outcome.payload.slots};
+        localStorage.setItem(accountKey(userId),JSON.stringify(next));
+        latestRef.current=next;
+        setWorkspaces(next);
       }
+      baselineRef.current=outcome.baseline;
+      localStorage.setItem(syncBaseKey(userId),JSON.stringify(outcome.baseline));
       setCloudStatus({kind:"saved",
         detail:outcome.kind==="merged"?"Материалы двух компьютеров объединены; Evidence сохранены.":
           outcome.kind==="downloaded"?"Облачные материалы и стиль загружены.":
@@ -259,12 +267,13 @@ export function WReviewView({ section = "review", onCloseStyle, userId }: { sect
     }finally{syncingRef.current=false;}
   },[userId,busy]);
   useEffect(()=>{
-    const bootstrap=window.setTimeout(()=>void syncNow(),900);
-    const periodic=window.setInterval(()=>void syncNow(),30000);
+    const poll=()=>{if(!document.hidden)void syncNow();};
+    const bootstrap=window.setTimeout(poll,900);
+    const periodic=window.setInterval(poll,30000);
     return()=>{window.clearTimeout(bootstrap);window.clearInterval(periodic);};
   },[syncNow]);
   useEffect(()=>{
-    const handle=window.setTimeout(()=>void syncNow(),4000);
+    const handle=window.setTimeout(()=>{if(!document.hidden)void syncNow();},4000);
     return()=>window.clearTimeout(handle);
   },[workspaces,syncNow]);
 

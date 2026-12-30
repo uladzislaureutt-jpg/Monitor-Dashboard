@@ -212,8 +212,10 @@ export function NetworksView({ page, platform, onPlatformChange }: {
       const remote = await downloadTikTokCloud();
       const merged = isAdmin ? mergeNetworkCards(cardsRef.current, remote.cards) : remote.cards;
       if (isAdmin) {
-        await desktopApi.setSetting(CARDS_STORAGE_KEY, JSON.stringify(merged));
-        await desktopApi.setSetting(MODERATION_KEY, JSON.stringify(remote.moderation));
+        if (JSON.stringify(cardsRef.current) !== JSON.stringify(merged))
+          await desktopApi.setSetting(CARDS_STORAGE_KEY, JSON.stringify(merged));
+        if (JSON.stringify(moderationRef.current) !== JSON.stringify(remote.moderation))
+          await desktopApi.setSetting(MODERATION_KEY, JSON.stringify(remote.moderation));
       }
       cardsRef.current = merged;
       setCards(merged);
@@ -305,7 +307,7 @@ export function NetworksView({ page, platform, onPlatformChange }: {
     void syncNetwork(true);
     const artifactsInterval = isAdmin ? window.setInterval(() => void syncNetwork(true), 30 * 60 * 1000) : undefined;
     // Moderation and cloud archive convergence are much faster than GitHub artifact polling.
-    const cloudInterval = window.setInterval(() => void syncCloud(), 2 * 60 * 1000);
+    const cloudInterval = window.setInterval(() => { if (!document.hidden) void syncCloud(); }, 2 * 60 * 1000);
     return () => { window.clearInterval(artifactsInterval); window.clearInterval(cloudInterval); };
   }, [loading, moderationLoaded, isAdmin, syncNetwork, syncCloud]);
 

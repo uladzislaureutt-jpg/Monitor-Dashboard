@@ -116,6 +116,7 @@ export function saveWorkroomSession(session: WorkroomSession) {
 }
 
 export function clearWorkroomSession() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("monitor-workroom-session-cleared"));
   localStorage.removeItem(SESSION_KEY);
   moderationRevisions.clear();
   void persistentDelete(PERSIST_SESSION_KEY);
