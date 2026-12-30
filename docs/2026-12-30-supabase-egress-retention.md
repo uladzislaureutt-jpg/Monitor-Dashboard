@@ -20,3 +20,7 @@ For legacy desktop builds the server-side retention is effective, but complete p
 - `node --experimental-strip-types --test tests/networks.test.mjs src/wReviewCloud.test.mjs` (including actual mocked client transport with 95 repeat polls).
 - `npm run check`; `npm run build`.
 - PGlite 0.3.15, isolated with synthetic records and mock cron scheduling; no production data required: `PGLITE_MODULE=/absolute/path/to/@electric-sql/pglite/dist/index.js node tests/sql/tiktok_cloud_copy_retention.test.mjs`.
+
+### Additional pre-build edge case: incompatible W-Review drafts
+
+When reconciliation deterministically rejects two different final drafts, the same local fingerprint, accepted baseline and remote revision/timestamp now use revision-only polling. An in-memory, account-scoped conflict marker contains only fingerprints, revision metadata and the conflict reason. Manual sync, local edits and a remote revision/timestamp change retry reconciliation; network/CAS failures are not memoized. The accepted baseline and both drafts remain intact. No database changes or version bump are needed.

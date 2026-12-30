@@ -93,7 +93,7 @@ test("sync is per authenticated account with offline checkpoint and strict RLS",
  const app=readFileSync(new URL("./App.tsx",import.meta.url),"utf8");
  const sql=readFileSync(new URL("../backend/supabase/migrations/20261022_w_review_cloud_state.sql",import.meta.url),"utf8");
  assert.ok(ui.includes("accountKey(userId),checkpointStore"));
- assert.ok(ui.includes("syncCloudOnce(userId,payload,baselineRef.current)"));
+ assert.ok(ui.includes("syncCloudOnce(userId,payload,baselineRef.current,memo)"));
  assert.ok(ui.includes("localStorage.setItem(accountKey(userId)"));
  assert.ok(app.includes("key={access.session!.userId} userId={access.session!.userId}"));
  assert.ok(sql.includes("enable row level security"));
@@ -214,7 +214,63 @@ test("transport probes/writes request only metadata and hidden background tabs s
  assert.ok(ui.indexOf("fingerprint(latestPayload)!==originalFingerprint")<
    ui.indexOf("baselineRef.current=outcome.baseline"));
  assert.ok(ui.indexOf("localStorage.setItem(accountKey(userId),JSON.stringify(before))")<
-   ui.indexOf("syncCloudOnce(userId,payload,baselineRef.current)"));
+   ui.indexOf("syncCloudOnce(userId,payload,baselineRef.current,memo)"));
  assert.ok(ui.indexOf("localStorage.setItem(accountKey(userId),JSON.stringify(next))")<
    ui.indexOf("baselineRef.current=outcome.baseline"));
+});
+
+test("unchanged deterministic conflict never repeatedly fetches all three drafts",async()=>{
+ const original=sampleRow(slots([[0,[item("a")],"Общая тема"]]));
+ const local=structuredClone(original.payload),other=structuredClone(original.payload);
+ local.slots[0].reviewText="Локальный итог";
+ other.slots[0].reviewText="Другой итог";
+ const remote=sampleRow(other,2),accepted=syncBase(original),mock=mockCloud(remote);
+ let result=await syncCloudWithTransport(local,accepted,mock.transport);
+ assert.equal(result.kind,"conflict");
+ assert.ok(result.conflictMemo);
+ assert.deepEqual(result.baseline,accepted);
+ assert.deepEqual(result.payload,local);
+ for(let i=0;i<95;i++){
+  result=await syncCloudWithTransport(local,accepted,mock.transport,result.conflictMemo);
+  assert.equal(result.kind,"conflict");
+  assert.deepEqual(result.baseline,accepted);
+  assert.equal(result.detail.includes("разные варианты итогового обзора"),true);
+ }
+ assert.deepEqual(mock.calls,["inspect","read",...Array(95).fill("inspect")]);
+ assert.deepEqual(mock.row(),remote);
+ // Remote changes (same revision but new timestamp), a local edit, or a
+ // manual retry (no memo) must all perform reconciliation again.
+ const edited=structuredClone(local);edited.slots[0].reviewText="Еще одна правка";
+ await syncCloudWithTransport(edited,accepted,mock.transport,result.conflictMemo);
+ assert.deepEqual(mock.calls.slice(-2),["inspect","read"]);
+ mock.setRow(sampleRow(other,2,"replacement"));
+ await syncCloudWithTransport(local,accepted,mock.transport,result.conflictMemo);
+ assert.deepEqual(mock.calls.slice(-2),["inspect","read"]);
+ await syncCloudWithTransport(local,accepted,mock.transport);
+ assert.deepEqual(mock.calls.slice(-2),["inspect","read"]);
+});
+test("deterministic conflict without accepted baseline is memoized only in memory",async()=>{
+ const local=slots([[0,[item("a")],"Тема"]]),other=structuredClone(local);
+ local.slots[0].reviewText="Локально";other.slots[0].reviewText="Удаленно";
+ const mock=mockCloud(sampleRow(other,2));
+ const first=await syncCloudWithTransport(local,null,mock.transport);
+ assert.equal(first.kind,"conflict");
+ assert.ok(first.conflictMemo);
+ const second=await syncCloudWithTransport(local,null,mock.transport,first.conflictMemo);
+ assert.equal(second.kind,"conflict");
+ assert.deepEqual(mock.calls,["read","inspect"]);
+});
+test("CAS and network failures are not memoized; explicit retry is wired to the button",async()=>{
+ const old=sampleRow(slots([])),local=slots([[0,[item("new")],"Тема"]]);
+ const mock=mockCloud(old);mock.setCASFailure();
+ const result=await syncCloudWithTransport(local,syncBase(old),mock.transport);
+ assert.equal(result.kind,"conflict");
+ assert.equal(result.conflictMemo,undefined);
+ await syncCloudWithTransport(local,syncBase(old),mock.transport,result.conflictMemo);
+ assert.deepEqual(mock.calls,["inspect","write","inspect","write"]);
+ const transport={...mock.transport,inspect:async()=>{throw Error("network")}};
+ await assert.rejects(()=>syncCloudWithTransport(local,syncBase(old),transport),/network/);
+ const ui=readFileSync(new URL("./views/WReviewView.tsx",import.meta.url),"utf8");
+ assert.match(ui,/onClick=\{\(\)=>void syncNow\(true\)\}/);
+ assert.match(ui,/conflictMemoRef.current\?\.userId===userId/);
 });

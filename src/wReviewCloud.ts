@@ -1,9 +1,9 @@
 // Secure transport for an authenticated user's W-Review cloud state.
 import {ensureWorkroomSession,loadWorkroomConfig,loadWorkroomSession} from "./workroom";
 import {syncCloudWithTransport,CLOUD_LIMIT_BYTES,type CloudWorkspaces,type CloudRow,type CloudRevision,
-  type SyncBaseline,type SyncOutcome} from "./wReviewCloudCore";
+  type SyncBaseline,type SyncOutcome,type SyncConflictMemo} from "./wReviewCloudCore";
 export {fingerprint,mergeCloudPayload,CLOUD_LIMIT_BYTES,isNonemptyWorkspace} from "./wReviewCloudCore";
-export type {CloudWorkspaces,CloudRow,SyncBaseline,SyncOutcome} from "./wReviewCloudCore";
+export type {CloudWorkspaces,CloudRow,SyncBaseline,SyncOutcome,SyncConflictMemo} from "./wReviewCloudCore";
 const baseUrl=()=>loadWorkroomConfig().url.replace(/\/+$/,"");
 async function request(userId:string,path:string,init:RequestInit={}):Promise<any>{
   const session=loadWorkroomSession();
@@ -56,10 +56,10 @@ export async function writeCloud<T>(userId:string,revision:number,payload:CloudW
   return Array.isArray(rows)?rows[0]||null:null;
 }
 export async function syncCloudOnce<T>(userId:string,local:CloudWorkspaces<T>,
-  baseline:SyncBaseline|null):Promise<SyncOutcome<T>>{
+  baseline:SyncBaseline|null,conflictMemo?:SyncConflictMemo|null):Promise<SyncOutcome<T>>{
   return syncCloudWithTransport(local,baseline,{
     inspect:()=>fetchCloudRevision(userId),
     read:()=>fetchCloud<T>(userId),
     write:(revision,payload,expectedUpdatedAt)=>writeCloud(userId,revision,payload,expectedUpdatedAt),
-  });
+  },conflictMemo);
 }
