@@ -10,7 +10,7 @@ import { writeEvidenceCheckpoint } from "../wReviewEvidenceCheckpoint";
 import { isTechnicalReviewQueue, pendingEditorialAssignments, availableEditorialTargets, assignQueuedPublication } from "../wReviewEditorialDistribution";
 import { isEvidencePrepared, pendingEvidenceEntries } from "../wReviewEvidenceProgress";
 import { resolvePoolMarkersForExport, canonicalWReviewSourceName } from "../wReviewSourceLabels";
-import {fetchCloud, fingerprint, syncCloudOnce, type SyncBaseline, type CloudWorkspaces} from "../wReviewCloud";
+import {fetchCloud, fingerprint, syncCloudOnce, type SyncBaseline, type CloudWorkspaces, type SyncConflictMemo} from "../wReviewCloud";
 
 const W_EVIDENCE_CONTRACT_VERSION = 6; // Preserve verified evidence and do not reanalyse articles.
 const W_MAP_CONTRACT_VERSION = 8; // Recalculate only the editorial dossier.
@@ -221,11 +221,12 @@ export function WReviewView({ section = "review", onCloseStyle, userId }: { sect
   latestRef.current=workspaces;
   const baselineRef=useRef<SyncBaseline|null>(readSyncBaseline(userId));
   const syncingRef=useRef(false);
+  const conflictMemoRef=useRef<{userId:string;memo:SyncConflictMemo}|null>(null);
   const [cloudStatus,setCloudStatus]=useState<{kind:"connecting"|"saved"|"offline"|"conflict";detail:string}>({
     kind:"connecting",detail:"Соединение с облачным хранилищем…"
   });
   useEffect(()=>{localStorage.setItem(accountKey(userId),JSON.stringify(workspaces));},[workspaces,userId]);
-  const syncNow=useCallback(async()=>{
+  const syncNow=useCallback(async(explicitRetry=false)=>{
     if(syncingRef.current||busy==="analyze"||busy==="trends"||busy==="synthesize_gemini"||busy==="synthesize_cloudflare")return;
     syncingRef.current=true;
     const before=latestRef.current;
@@ -235,7 +236,13 @@ export function WReviewView({ section = "review", onCloseStyle, userId }: { sect
       // Persist this exact candidate before any network commit. A crash must
       // not leave a newer cloud baseline paired with an older local payload.
       localStorage.setItem(accountKey(userId),JSON.stringify(before));
-      const outcome=await syncCloudOnce(userId,payload,baselineRef.current);
+      const memo=!explicitRetry&&conflictMemoRef.current?.userId===userId
+        ?conflictMemoRef.current.memo:null;
+      // An explicit retry must reread; periodic polls retain metadata only
+      // for the same deterministic conflict.
+      const outcome=await syncCloudOnce(userId,payload,baselineRef.current,memo);
+      conflictMemoRef.current=outcome.kind==="conflict"&&outcome.conflictMemo
+        ?{userId,memo:outcome.conflictMemo}:null;
       if(outcome.kind==="conflict"){
         setCloudStatus({kind:"conflict",detail:outcome.detail||"На двух компьютерах обнаружены несовместимые изменения."});
         return;
@@ -261,6 +268,7 @@ export function WReviewView({ section = "review", onCloseStyle, userId }: { sect
           outcome.kind==="downloaded"?"Облачные материалы и стиль загружены.":
           "Пулы, Evidence и авторский стиль синхронизированы."});
     }catch(error){
+      conflictMemoRef.current=null;
       // Offline and network failures preserve the complete on-disk snapshot;
       // the next run will compare revisions instead of blind overwrite.
       setCloudStatus({kind:"offline",detail:"Локальные данные сохранены; облако недоступно: "+String(error).slice(0,155)});
@@ -767,7 +775,7 @@ export function WReviewView({ section = "review", onCloseStyle, userId }: { sect
     <span>{cloudStatus.kind==="saved"?"✓ ":cloudStatus.kind==="conflict"?"⚠ ":cloudStatus.kind==="offline"?"○ ":"↻ "}
       {be?"Воблака W-Review":"Облако W-Review"}: {cloudStatus.detail}</span>
     <button type="button" className="secondary-button" disabled={busy!==""||syncingRef.current}
-      onClick={()=>void syncNow()}>{be?"Сінхранізаваць":"Синхронизировать"}</button>
+      onClick={()=>void syncNow(true)}>{be?"Сінхранізаваць":"Синхронизировать"}</button>
     <button type="button" className="secondary-button" onClick={()=>void browseCloud()}>
       {be?"Паглядзець у воблаку":"Посмотреть в облаке"}</button>
   </div>;
