@@ -35,3 +35,11 @@ Deno.test('NC paging freezes narrowed provider window and partitions all domains
  equal(parts[0].partition,'g0.0');equal(splitNewscatcherPlan(plan,{...found,page:2}),[]);
  equal(newscatcherPaging(run,plan,{total_hits:20,total_pages:1},1,40).next,false);
 });
+
+Deno.test('NC inconsistent echoed page, size or shifted subsequent window stops paging and subdivision',()=>{
+ const plan=newscatcherPlans(run,sources,account).plans[0];
+ const mismatch=newscatcherPaging(run,plan,{page:1,page_size:20,total_hits:220,total_pages:6},1,40);
+ equal(mismatch.next,false);equal(mismatch.inconsistent,true);equal(splitNewscatcherPlan(plan,mismatch),[]);
+ const shifted=newscatcherPaging(run,plan,{page:2,page_size:40,total_hits:220,total_pages:6,window:{from:run.from_at,to:'2026-12-31T11:00:00Z'}},2,40);
+ equal(shifted.next,false);equal(shifted.inconsistent,true);equal(shifted.warnings.length,1);
+});

@@ -246,7 +246,7 @@ export async function workOne(rt:Runtime,job:Job){
  if(['perigon','newscatcher','gdelt','currents','thenews','cloro_poll','newsdata'].includes(job.kind)){
   if(['currents','thenews','newsdata'].includes(job.kind)){const cap=await rt.db.from('l_news_run_items').select('item_id',{count:'exact',head:true}).eq('run_id',run.id);if(cap.error)throw cap.error;if((cap.count||0)>=run.settings.candidate_limit)return {warnings:['Достигнут лимит кандидатов на сбор; дальнейшие поисковые обращения остановлены.']};}
   const found:any=job.kind==='newsdata'?await searchNewsdata(rt,job,run):job.kind==='cloro_poll'?await pollCloro(rt,job):job.kind==='thenews'?await searchTheNews(rt,job,run):job.kind==='currents'?await searchCurrents(rt,job,run):job.kind==='perigon'?await searchPerigon(rt,job,run):job.kind==='newscatcher'?await searchNewscatcher(rt,job,run):await searchGdelt(rt,job,run);
-  if(found.capped)return {capped:true,provider:job.kind};
+  if(found.capped)return {capped:true,provider:job.kind,...(job.kind==='newscatcher'&&helperOne(run)?{warnings:['Newscatcher: лимит поиска достигнут; группа каталога не проверена.']}: {})};
   if(found.retry_at||(job.kind==='gdelt'&&found.warnings))return found;
   const sources=await sourcesForCandidates(rt,found.candidates.map((c:Candidate)=>c.url),job.kind==='thenews'?(job.payload.domains??[]):[]);
   const result=await ingest(rt,job,run,found.candidates,sources);

@@ -52,15 +52,22 @@ export function newscatcherPaging(run:Run,payload:any,data:any,page:number,size:
  let query_from=payload.query_from||run.from_at,query_to=payload.query_to||run.to_at;
  const warnings:string[]=[];
  const wf=data.window?.from,wt=data.window?.to;
- if(Date.parse(wf)>=Date.parse(query_from)&&Date.parse(wt)<=Date.parse(query_to)&&Date.parse(wf)<Date.parse(wt)){
-  query_from=wf;query_to=wt;
+ let inconsistent=(data.page!=null&&Number(data.page)!==page)||(data.page_size!=null&&Number(data.page_size)!==size);
+ if(wf!=null||wt!=null||data.window?.clamped){
+  if(Date.parse(wf)>=Date.parse(query_from)&&Date.parse(wt)<=Date.parse(query_to)&&Date.parse(wf)<Date.parse(wt)){
+   // A first-page clamp is reported; a changed window on later pages
+   // invalidates the offsets and cannot safely be continued.
+   if(page>1&&(Date.parse(wf)!==Date.parse(query_from)||Date.parse(wt)!==Date.parse(query_to)))inconsistent=true;
+   query_from=wf;query_to=wt;
+  }else inconsistent=true;
  }
  if(data.window?.clamped===true)warnings.push('Newscatcher: поставщик ограничил запрошенный период.');
+ if(inconsistent)warnings.push('Newscatcher: параметры страницы или периода не совпали; постраничный обход остановлен.');
  const truncated=total>Math.min(maxArticles,pages*size)||Number(data.total_pages)>maxPages;
- return {next:page<pages,page,page_size:size,total,total_pages:pages,truncated,query_from,query_to,warnings};
+ return {next:!inconsistent&&page<pages,page,page_size:size,total,total_pages:pages,truncated,inconsistent,query_from,query_to,warnings};
 }
 export function splitNewscatcherPlan(payload:any,found:any){
- if(!found.truncated||Number(found.page)!==1||payload.domains.length<2)return [];
+ if(found.inconsistent||!found.truncated||Number(found.page)!==1||payload.domains.length<2)return [];
  const mid=Math.ceil(payload.domains.length/2),prefix=payload.partition??'g'+payload.group;
  return [payload.domains.slice(0,mid),payload.domains.slice(mid)].map((domains,i)=>({...payload,domains,page:1,partition:prefix+'.'+i,query_from:found.query_from,query_to:found.query_to}));
 }
