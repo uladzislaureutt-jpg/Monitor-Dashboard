@@ -95,3 +95,26 @@ Deno.test('Perigon partitions an overfull source group only when both children f
   }else{equal(f.scheduled.length,0);equal(result.warnings?.some((s:string)=>s.includes('бюджет запросов')),true);}
  }}finally{globalThis.fetch=original;}
 });
+
+Deno.test('helper1 NC actual worker observes subscription page size and splits truncated protected group within cap',async()=>{
+ const original=globalThis.fetch,requests:any[]=[],f=fixture({...base,assistant_id:1,settings:{...base.settings,newscatcher_per_run:3}});
+ globalThis.fetch=async(url,init)=>{requests.push({url:String(url),...JSON.parse(String(init?.body))});return Response.json({articles:[],total_hits:200,total_pages:10,window:{from:base.from_at,to:base.to_at}});};
+ try{
+  const payload={page:1,page_size:20,max_pages:2,max_query_articles:40,request_cap:3,domains:['swissinfo.ch','theprint.in'],group:0,query_mode:'protected',family:'news-api'};
+  const result=await workOne(f.rt,{id:1,run_id:'r',kind:'newscatcher',payload,attempts:1});
+  equal(requests.length,1);equal(requests[0].page_size,20);equal(requests[0].sources,payload.domains);
+  equal(requests[0].search_in,['title_body','title_body_translated']);equal(requests[0].q.includes('président biélorusse'),true);
+  equal(result.split,true);equal(result.truncated,true);equal(f.scheduled.length,2);
+  equal(f.scheduled.map(row=>row.payload.domains).flat(),payload.domains);
+  equal(f.scheduled.map(row=>row.payload.query_to),[base.to_at,base.to_at]);
+  equal(f.records[0].details.page_size,20);
+ }finally{globalThis.fetch=original;}
+});
+Deno.test('helper1 NC worker respects cap and flags unread pages',async()=>{
+ const original=globalThis.fetch,f=fixture({...base,assistant_id:1,settings:{...base.settings,newscatcher_per_run:1}});
+ globalThis.fetch=async()=>Response.json({articles:[],total_hits:100,total_pages:5});
+ try{
+  const result=await workOne(f.rt,{id:1,run_id:'r',kind:'newscatcher',payload:{page:1,page_size:20,max_pages:2,request_cap:1,domains:['swissinfo.ch','theprint.in'],group:0},attempts:1});
+  equal(f.scheduled.length,0);equal(result.warnings.length,1);
+ }finally{globalThis.fetch=original;}
+});

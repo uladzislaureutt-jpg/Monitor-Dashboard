@@ -12,7 +12,7 @@ const forms:Record<number,string>={
  600:'шестьсот шестисот',700:'семьсот семисот',800:'восемьсот восьмисот',900:'девятьсот девятисот'};
 const words=new Map(Object.entries(forms).flatMap(([n,s])=>s.split(' ').map(w=>[w,Number(n)] as const)));
 const scales:[RegExp,bigint][]=[[/^(?:billion|bn\b|млрд|миллиард)/i,1000000000n],
- [/^(?:million|млн|миллион)/i,1000000n],[/^(?:thousand|тыс|тысяч)/i,1000n]];
+ [/^(?:million|млн|миллион)/i,1000000n],[/^(?:thousand|mil\b|тыс|тысяч)/i,1000n]];
 
 function decimalKey(value:string,factor=1n){
  const [whole,part='']=value.split('.');
@@ -20,7 +20,23 @@ function decimalKey(value:string,factor=1n){
  if(part.length)raw=raw.slice(0,-part.length)+'.'+raw.slice(-part.length);
  return raw.includes('.')?raw.replace(/0+$/,'').replace(/\.$/,''):raw;
 }
-function factorAt(text:string){return scales.find(([p])=>p.test(text.trimStart()))?.[1]??1n;}
+// Polish abbreviations and inflected scale nouns; only in Polish source text.
+const polishScales:[RegExp,bigint][]=[
+ [/^(?:mld|miliard(?:a|y|ów|om|ami|ach)?)(?![\p{L}\p{N}])/iu,1000000000n],
+ [/^(?:mln|milion(?:a|y|ów|om|ami|ach)?)(?![\p{L}\p{N}])/iu,1000000n],
+ [/^(?:tys|tysiąc(?:a|e|om|ami|ach)?|tysięcy)(?![\p{L}\p{N}])/iu,1000n]
+];
+const ukrainianScales:[RegExp,bigint][]=[
+ [/^(?:млрд|мільярд(?:а|и|ів|у|ом|ами|ах)?)(?![\p{L}\p{N}])/iu,1000000000n],
+ [/^(?:млн|мільйон(?:а|и|ів|у|ом|ами|ах)?)(?![\p{L}\p{N}])/iu,1000000n],
+ [/^(?:тис|тисяч(?:а|і|у|е|ею|ам|ами|ах)?)(?![\p{L}\p{N}])/iu,1000n]
+];
+function factorAt(text:string,polish=false,ukrainian=false){
+ const suffix=text.trimStart();
+ return (polish?polishScales.find(([p])=>p.test(suffix))?.[1]:undefined)
+  ??(ukrainian?ukrainianScales.find(([p])=>p.test(suffix))?.[1]:undefined)
+  ??scales.find(([p])=>p.test(suffix))?.[1]??1n;
+}
 
 function compoundNumber(prefix:string):number|null{
  let value=0,previous=10000,rest=prefix;
@@ -33,10 +49,13 @@ function compoundNumber(prefix:string):number|null{
  return value;
 }
 
-export function numberValues(text:string,source=false):Set<string>{
+export function numberValues(text:string,source=false,language=''):Set<string>{
+ const polish=source&&/^(?:pl|pol|polish)(?:[-_]|$)/i.test(language.trim());
+ const ukrainian=source&&/^(?:uk|ukr|ukrainian)(?:[-_]|$)/i.test(language.trim());
+ const dotGrouping=source&&/^(?:es|spa|spanish|pt|por|portuguese|de|deu|ger|german|it|ita|italian|eu|eus|baq|basque|ca|cat|catalan|vi|vie|vietnamese|id|ind|indonesian|nl|nld|dut|dutch|da|dan|danish)(?:[-_]|$)/i.test(language.trim());
  const values=new Set<string>();
  const consumed:[number,number][]=[];
- const tokens=[...text.toLowerCase().matchAll(/\d+(?:[.,]\d+)*|[а-яё]+/g)];
+ const tokens=[...text.toLowerCase().matchAll(/\d+(?:[.,]\d+)*|[а-яёіїєґў]+/g)];
  for(let i=0;i<tokens.length;i++){
   const word=tokens[i][0];
   const literalInteger=/^\d+$/.test(word)&&BigInt(word)<=1000000000000n;
@@ -49,7 +68,7 @@ export function numberValues(text:string,source=false):Set<string>{
   }
   let previous=value,total=0n,j=i+1;
   while(j<tokens.length&&!text.slice(tokens[j-1].index!+tokens[j-1][0].length,tokens[j].index).trim()){
-   const next=tokens[j][0],factor=factorAt(next);
+   const next=tokens[j][0],factor=factorAt(next,polish,ukrainian);
    if(factor!==1n){total+=BigInt(value)*factor;value=0;previous=1000000000000;j++;}
    else {
     const n=/^\d+$/.test(next)&&BigInt(next)<=1000000000000n?Number(next):words.get(next);
@@ -64,8 +83,12 @@ export function numberValues(text:string,source=false):Set<string>{
  }
  for(const m of text.matchAll(/\d+(?:[ \u00a0\u202f]\d{3}(?!\d))*(?:[.,]\d+)*/g)){
   if(consumed.some(([a,b])=>m.index!>=a&&m.index!+m[0].length<=b))continue;
-  const raw=m[0].replace(/[ \u00a0\u202f]/g,''),factor=factorAt(text.slice(m.index!+m[0].length));
-  if(/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw)){
+  const raw=m[0].replace(/[ \u00a0\u202f]/g,''),factor=factorAt(text.slice(m.index!+m[0].length),polish,ukrainian);
+  if(dotGrouping&&/^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(raw)){
+   values.add(decimalKey(raw.replaceAll('.','').replace(',','.'),factor));
+  }else if((dotGrouping||polish||ukrainian)&&/^\d+,\d+$/.test(raw)){
+   values.add(decimalKey(raw.replace(',','.'),factor));
+  }else if(/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw)){
    values.add(decimalKey(raw.replaceAll(',',''),factor));
    if(!source&&raw.indexOf(',')===raw.lastIndexOf(',')&&!raw.includes('.'))values.add(decimalKey(raw.replace(',','.'),factor));
   }else if(/^\d+(?:[.,]\d+)?$/.test(raw))values.add(decimalKey(raw.replace(',','.'),factor));
@@ -74,7 +97,10 @@ export function numberValues(text:string,source=false):Set<string>{
  return values;
 }
 
-export function missingSourceNumbers(original:string,translated:string){
- const target=numberValues(translated);
- return [...numberValues(original,true)].filter(n=>!target.has(n));
+export function missingSourceNumbers(original:string,translated:string,language=''){
+ // Normalize only the explicit war designation, not arbitrary ordinal numbers.
+ const normalizedOriginal=original.replace(/\bWW\s*3\b|\bWorld\s+War\s+III\b/gi,'World War 3');
+ const normalizedTarget=translated.replace(/(?<![\p{L}\p{N}])треть(?:я|ей|ю|ею)\s+миров(?:ая|ой|ую|ою)\s+войн(?:а|ы|е|у|ой|ою)(?![\p{L}\p{N}])/giu,'3 мировая война');
+ const target=numberValues(normalizedTarget);
+ return [...numberValues(normalizedOriginal,true,language)].filter(n=>!target.has(n));
 }
