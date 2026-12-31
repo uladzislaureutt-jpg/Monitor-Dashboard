@@ -4,19 +4,19 @@ import {Job,Run,Runtime,must,reserve} from './providers.ts';
 import {missingSourceNumbers} from './translation-numbers.ts';
 
 function parseOutput(text:string):any {try{return JSON.parse(text.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{const a=text.indexOf('{'),b=text.lastIndexOf('}');if(a>=0&&b>a)return JSON.parse(text.slice(a,b+1));throw new Error('translation_not_json');}}
-export function validRussianCard(original:string,output:any):boolean {
- return cardValidationIssues(original,output).length===0;
+export function validRussianCard(original:string,output:any,language=''):boolean {
+ return cardValidationIssues(original,output,language).length===0;
 }
-export function cardValidationIssues(original:string,output:any):string[]{
+export function cardValidationIssues(original:string,output:any,language=''):string[]{
  if(typeof output?.title_ru!=='string'||output.title_ru.trim().length<4||output.title_ru.length>800)return ['invalid_title_ru'];
  if(typeof output?.excerpt_ru!=='string'||output.excerpt_ru.length>3500)return ['invalid_excerpt_ru'];
  if(!/[А-Яа-яЁё]{2,}/.test(output.title_ru)||/[јљњћђџЈЉЊЋЂЏ]/.test(output.title_ru))return ['title_not_russian'];
- return missingSourceNumbers(original,output.title_ru+' '+output.excerpt_ru).map(n=>'missing_source_number:'+n);
+ return missingSourceNumbers(original,output.title_ru+' '+output.excerpt_ru,language).map(n=>'missing_source_number:'+n);
 }
 type CardDraft={accepted:true;title:string;lead:string;route:string;evidence?:string}
  |{accepted:false;reason:'passing_lukashenko_mention'|'insufficient_lukashenko_context'};
 
-function cardDraft(value:any,c:Candidate,excerpt:string,route:string,isRussian:boolean,review?:RelevancePassage[],issues:string[]=[]):CardDraft|null{
+function cardDraft(value:any,c:Candidate,excerpt:string,route:string,isRussian:boolean,language:string,review?:RelevancePassage[],issues:string[]=[]):CardDraft|null{
  let evidence:string|undefined;
  if(review){
   if(value?.verdict==='passing_reference')return {accepted:false,reason:'passing_lukashenko_mention'};
@@ -31,7 +31,7 @@ function cardDraft(value:any,c:Candidate,excerpt:string,route:string,isRussian:b
  // For independent news-lead drafting, only title numerals are obligatory.
  // The evidence excerpt can contain unrelated figures from nearby sentences.
  const validationSource=review?c.title:c.title+' '+excerpt;
- issues.push(...cardValidationIssues(validationSource,{title_ru:title,excerpt_ru:lead}));
+ issues.push(...cardValidationIssues(validationSource,{title_ru:title,excerpt_ru:lead},language));
  if(typeof value?.excerpt_ru!=='string'||!lead)issues.push('empty_excerpt_ru');
  if(issues.length)return null;
  return {accepted:true,title,lead,route,evidence};
@@ -91,7 +91,7 @@ export async function translateCard(rt:Runtime,job:Job,run:Run|null,c:Candidate,
     let parsed:any=null;
     try{parsed=parseOutput(text);}catch{failure_reason='invalid_json';}
     if(parsed){
-     const draft=cardDraft(parsed,c,input.excerpt,route.name,isRussian,review,validation_errors);
+     const draft=cardDraft(parsed,c,input.excerpt,route.name,isRussian,language,review,validation_errors);
      if(draft){accepted=true;must(await rt.db.from('l_news_usage').update({status,elapsed_ms:Date.now()-start,details:{accepted:true,usage,input_chars:prompt.length,output_chars:text.length,...(review?{relevant:draft.accepted}:{})}}).eq('id',id));return draft;}
      failure_reason='invalid_card_schema_or_evidence';
     }

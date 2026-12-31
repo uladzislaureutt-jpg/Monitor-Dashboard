@@ -1,4 +1,5 @@
 import {Candidate,QUERY,clean,domainOf,perigonBudget} from './core.ts';
+import {helperOne,newscatcherPaging,newscatcherQuery} from './newscatcher-scope.ts';
 import {perigonURL} from './perigon-scope.ts';
 export type Runtime={db:any;secret:(...keys:string[])=>string;perigonKey:string;newscatcherKey:string};
 export type Run={id:string;from_at:string;to_at:string;settings:any;warnings:any[];counters:any;status:string;number:number;assistant_id?:number;assistant_number?:number};
@@ -56,7 +57,7 @@ export async function apiRequest(rt:Runtime,job:Job,run:Run,provider:string,url:
  const returned=(data?.articles||data?.results||[]).length;
  must(await rt.db.from('l_news_usage').update({status,result_count:returned,credits:status===200||(run.assistant_id===2&&status===0)?credits:0,elapsed_ms:Date.now()-started,details:{attempt:job.attempts,assistant_id:run.assistant_id??1,total_hits:data?.total_hits??data?.numResults??null,
   ...(provider==='perigon'?{catalog_only:true,source_domains:job.payload.source_domains?.length??0,partition:job.payload.partition??null,filter:'source'}:{}),
-  ...(provider==='newscatcher'?{rate_wait_ms}:{})}}).eq('id',id));
+  ...(provider==='newscatcher'?{rate_wait_ms,...(helperOne(run)?{query_mode:job.payload.query_mode||'name',source_domains:job.payload.domains?.length??0,partition:job.payload.partition??job.payload.group??null,page_size:job.payload.page_size??100,total_pages:data?.total_pages??null}: {})}:{})}}).eq('id',id));
  return {capped:false,data,status};
 }
 export async function searchPerigon(rt:Runtime,job:Job,run:Run){
@@ -83,13 +84,17 @@ export async function searchPerigon(rt:Runtime,job:Job,run:Run){
   page,page_size:size,quota:info,total:Number(data.numResults||0)};
 }
 export async function searchNewscatcher(rt:Runtime,job:Job,run:Run){
- const family=job.payload.family||'news-api',page=Number(job.payload.page||1),size=100;
+ const family=job.payload.family||'news-api',page=Number(job.payload.page||1),first=helperOne(run);
+ const size=first?Math.min(100,Math.max(1,Math.floor(Number(job.payload.page_size)||100))):100;
+ const q=first?newscatcherQuery(job.payload.query_mode):QUERY;
+ const from=first?job.payload.query_from||run.from_at:run.from_at,to=first?job.payload.query_to||run.to_at:run.to_at;
+ if(first&&(page>Number(job.payload.max_pages??Infinity)||page*size>(family==='news-api'?1000:10000)))return {capped:true,candidates:[],next:false};
  const domains=job.payload.domains as string[];
- const params=family==='news-api'?{q:QUERY,search_in:['title_body','title_body_translated'],sources:domains,from_date:run.from_at,to_date:run.to_at,page_size:size,page,sort_by:'published_at',exclude_duplicates:false}:
- {q:QUERY,search_in:'title_content',sources:domains,from_:run.from_at,to_:run.to_at,page_size:size,page,sort_by:'date',exclude_duplicates:false};
- const response=await apiRequest(rt,job,run,'newscatcher',family==='news-api'?'https://api.newscatcherapi.com/news-api/articles':'https://v3-api.newscatcherapi.com/api/search',{method:'POST',headers:{'content-type':'application/json',[family==='news-api'?'x-api-key':'x-api-token']:rt.newscatcherKey},body:JSON.stringify(params)},page,run.settings.newscatcher_per_run,5);
+ const params=family==='news-api'?{q,search_in:['title_body','title_body_translated'],sources:domains,from_date:from,to_date:to,page_size:size,page,sort_by:'published_at',exclude_duplicates:false}:
+ {q,search_in:first?'title_content,title_content_translated':'title_content',sources:domains,from_:from,to_:to,page_size:size,page,sort_by:'date',exclude_duplicates:false};
+ const response=await apiRequest(rt,job,run,'newscatcher',family==='news-api'?'https://api.newscatcherapi.com/news-api/articles':'https://v3-api.newscatcherapi.com/api/search',{method:'POST',headers:{'content-type':'application/json',[family==='news-api'?'x-api-key':'x-api-token']:rt.newscatcherKey},body:JSON.stringify(params)},page,first?Math.min(Number(run.settings.newscatcher_per_run),Number(job.payload.request_cap??run.settings.newscatcher_per_run)):run.settings.newscatcher_per_run,5);
  if(response.capped)return {capped:true,candidates:[],next:false};
  if(response.status!==200)throw new Error('newscatcher_search_'+response.status);
  const data=response.data,list=data.results||data.articles;if(!Array.isArray(list))throw new Error('newscatcher_invalid_response');
- return {capped:false,candidates:list.map((a:any):Candidate=>({url:a.url||a.link,title:clean(a.title),title_en:clean(a.title_en),lead:clean(a.snippet||a.description||a.summary),body:String(a.content||''),published_at:a.published_at||a.published_date||null,language:a.language||'',country:String(a.country||'').toUpperCase(),domain:domainOf(a.url||a.link),provider:'newscatcher',provider_id:a.id||a._id||a.url||a.link,image:a.image_url||a.media,paywall:false,content_truncated:family==='news-api'})),next:page<Number(data.total_pages||1),page,page_size:size,total:Number(data.total_hits||0)};
+ return {capped:false,candidates:list.map((a:any):Candidate=>({url:a.url||a.link,title:clean(a.title),title_en:clean(a.title_en),lead:clean(a.snippet||a.description||a.summary),body:String(a.content||''),published_at:a.published_at||a.published_date||null,language:a.language||'',country:String(a.country||'').toUpperCase(),domain:domainOf(a.url||a.link),provider:'newscatcher',provider_id:a.id||a._id||a.url||a.link,image:a.image_url||a.media,paywall:false,content_truncated:family==='news-api'})),...(first?newscatcherPaging(run,job.payload,data,page,size):{next:page<Number(data.total_pages||1),page,page_size:size,total:Number(data.total_hits||0)})};
 }

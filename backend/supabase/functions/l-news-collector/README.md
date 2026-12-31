@@ -146,3 +146,12 @@ Server collector and monitor-sync contracts run once in `l-news-pilot.yml`,
 without installing the desktop frontend dependency tree. Unchanged modules can
 reuse a recent successful check of the same PR/base; failed or cancelled checks
 are never reused. See [the CI policy](../../../../docs/ci-checks.md).
+
+
+### Helper 1 NewsCatcher discovery
+
+The existing per-run and shared monthly reservation limits remain unchanged. Initial requests use the same number of groups (at most 100 catalog domains each). A priority group containing the five historically Perigon-dependent outlets uses the normal multilingual name query plus bounded role phrases in original and translated title/body; all other groups retain the original name query. Remaining slots in that initial group are filled from countries with smaller catalog representation. The role query expands discovery only: an actual name and substantive coverage are still required by the existing relevance filter. When provider balance is low, whole root groups rotate and coverage gaps are recorded.
+
+Page size and query limits follow the reported subscription. An over-cap result may be split by disjoint source subsets only when both fit the existing request budget; otherwise existing page retrieval continues up to the provider/request limit, with explicit diagnostics for unread results. Returned provider windows can narrow, never extend, the frozen run window. The usage records include query mode, page size, group/partition, exact hits, and advertised pages where available. No increase in cadence, candidate cap, or configured credits is made. The existing database reservation and date/content checks remain authoritative.
+
+Provider documentation: https://www.newscatcherapi.com/docs/news/articles and https://www.newscatcherapi.com/docs/api-reference/subscription/get-subscription-info.

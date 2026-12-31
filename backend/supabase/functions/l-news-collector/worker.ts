@@ -8,6 +8,7 @@ import {indexGithub} from './github.ts';
 import {assistantId,cloroCountries,currentsPlans,probeAssistant2,submitCloro,pollCloro,searchCurrents} from './assistant2.ts';
 import {thenewsPlans,searchTheNews,continueDiscovery,discoveryJobKey,thenewsSplitPlans} from './discovery.ts';
 import {perigonCatalog,budgetedCatalogPlans,splitPerigonPlan} from './perigon-scope.ts';
+import {newscatcherPlans,splitNewscatcherPlan,helperOne} from './newscatcher-scope.ts';
 import {thenewsPlanBudget} from './discovery-budget.ts';
 import {activeSources,activeSource,sourcesForCandidates,recoverySources} from './catalog.ts';
 
@@ -35,9 +36,11 @@ async function setup(rt:Runtime,job:Job,run:Run){
  }catch{warnings.push('Perigon: не удалось подготовить поиск по разрешённому каталогу');}}
  else if(!second)warnings.push('Perigon: ключ отсутствует');
  if((!second||run.settings.newscatcher_enabled)&&rt.newscatcherKey){try{const account=secondQuota?.newscatcher||await newscatcherSubscription(rt);
+  if(!second){const scoped=newscatcherPlans(run,sources,account);warnings.push(...scoped.warnings);for(const plan of scoped.plans)await enqueue(rt,run.id,'newscatcher',plan,run.id+':newscatcher:'+plan.group+':1');}
+  else {
   const pageSize=Math.min(100,Number((account.subscription as any).articles?.max_articles_per_page)||100);
   if(Number((account.subscription as any).credits_balance??1)<5)warnings.push('Newscatcher: недостаточно кредитов');
-  else for(const [i,part] of batches(sources,100).entries())await enqueue(rt,run.id,'newscatcher',{page:1,page_size:pageSize,domains:part.map(s=>s.domain),family:account.family,group:i},run.id+':newscatcher:'+i+':1');
+  else for(const [i,part] of batches(sources,100).entries())await enqueue(rt,run.id,'newscatcher',{page:1,page_size:pageSize,domains:part.map(s=>s.domain),family:account.family,group:i},run.id+':newscatcher:'+i+':1');}
  }catch{warnings.push('Newscatcher: не удалось подтвердить подписку');}}
  else if(!second||run.settings.newscatcher_enabled)warnings.push('Newscatcher: ключ отсутствует');
  if(!second&&run.settings.gdelt_per_run>0)await enqueue(rt,run.id,'gdelt',{},run.id+':gdelt:root');
@@ -149,6 +152,8 @@ async function ingest(rt:Runtime,job:Job,run:Run,candidates:Candidate[],sources:
 async function article(rt:Runtime,job:Job,run:Run){
  const item=must(await rt.db.from('l_news_items').select('*').eq('id',job.payload.item_id).single());
  if(item.state==='ready'||item.reason==='canonical_duplicate')return {duplicate:true};
+ // Another helper may have already rejected the shared item. Rechecks explicitly reopen it before enqueue.
+ if(item.state==='rejected')return {rejected:true,reason:item.reason};
  const source=await activeSource(rt,item.source_domain);if(!source)throw new Error('source_not_in_catalog');
  let c=item.original as Candidate;let level=item.content_level,strategy='provider',attempts:any[]=[];
  // Persist extraction independently of translation, so retries reuse its bytes.
@@ -161,7 +166,7 @@ async function article(rt:Runtime,job:Job,run:Run){
  c.published_at=published;
  const canonical=urlKey(c.identity_url||c.canonical||c.url);
  const articleEdition=publisherArticleKey(c.url);
- const edition=await publisherCopyKey(source.domain,c.body,published,level)??articleEdition??(c.identity_url?`edition:${canonical}`:null);
+ const edition=(articleEdition?.startsWith('edition:yahoo.com:')?articleEdition:null)??await publisherCopyKey(source.domain,c.body,published,level)??articleEdition??(c.identity_url?`edition:${canonical}`:null);
  const owner=edition?item.id:must(await rt.db.rpc('l_news_claim_alias',{p_alias:canonical,p_item:item.id}));
  if(owner!==item.id){
   const target=must(await rt.db.from('l_news_items').select('state,reason,original').eq('id',owner).single());
@@ -271,14 +276,27 @@ export async function workOne(rt:Runtime,job:Job){
    }
    extend=extend&&room&&!split&&(job.kind==='perigon'||continueDiscovery(job.kind,Number(found.page),Number(found.max_pages),true,result.new_to_index+result.kept));
   }
+  if(job.kind==='newscatcher'&&helperOne(run)&&(extend||found.truncated)&&!result.capped){
+   const planned=await rt.db.from('l_news_jobs').select('id',{count:'exact',head:true}).eq('run_id',run.id).eq('kind','newscatcher');
+   if(planned.error)throw planned.error;
+   const cap=Math.min(Number(run.settings.newscatcher_per_run),Number(job.payload.request_cap??run.settings.newscatcher_per_run));
+   room=(planned.count||0)<cap;
+   const parts=splitNewscatcherPlan(job.payload,found);
+   if(parts.length&&(planned.count||0)+parts.length<=cap){
+    for(const part of parts)await enqueue(rt,run.id,'newscatcher',part,run.id+':newscatcher:'+part.partition+':1');
+    split=true;
+   }
+   if(!split&&(!room&&extend||found.truncated&&!extend))found.warnings=[...(found.warnings||[]),'Newscatcher: часть выдачи группы не проверена — достигнут предел запросов или доступных страниц.'];
+   extend=extend&&room&&!split;
+  }
   if(extend&&job.kind==='newsdata'){const cursor=found.next_cursor;await enqueue(rt,run.id,'newsdata',{...job.payload,cursor,page:Number(found.page)+1},run.id+':newsdata:'+job.payload.query_index+':'+cursor);extend=false;}
-  if(extend){const next=Number(found.page)+1,plan={...job.payload,page:next,quota:found.quota||job.payload.quota};
+  if(extend){const next=Number(found.page)+1,plan={...job.payload,page:next,quota:found.quota||job.payload.quota,...(job.kind==='newscatcher'&&helperOne(run)?{query_from:found.query_from,query_to:found.query_to}:{})};
    const key=job.kind==='currents'||job.kind==='thenews'?discoveryJobKey(run.id,job.kind,plan):run.id+':'+job.kind+':'+(job.payload.partition??job.payload.layer??job.payload.group)+':'+next;
    await enqueue(rt,run.id,job.kind,plan,key);
   }
   if(found.split){const middle=new Date(Math.floor((Date.parse(found.from)+Date.parse(found.to))/2)).toISOString();for(const [from,to] of [[found.from,middle],[middle,found.to]])await enqueue(rt,run.id,'gdelt',{from,to},run.id+':gdelt:'+from+':'+to);}
   const discovery=job.kind==='perigon'?{page:found.page,total_hits:found.total,catalog_only:true,source_domains:job.payload.source_domains.length,partition:job.payload.partition,split}:
-   ['currents','thenews'].includes(job.kind)?{page:found.page,...(job.kind==='currents'?{language:job.payload.language,type:found.type,variant:found.variant}:{total_hits:found.total_hits,partition:job.payload.partition??null,split})}:{};
+   job.kind==='newscatcher'&&helperOne(run)?{page:found.page,page_size:found.page_size,total_hits:found.total,total_pages:found.total_pages,source_domains:job.payload.domains.length,query_mode:job.payload.query_mode||'name',partition:job.payload.partition??job.payload.group,split,truncated:found.truncated}:['currents','thenews'].includes(job.kind)?{page:found.page,...(job.kind==='currents'?{language:job.payload.language,type:found.type,variant:found.variant}:{total_hits:found.total_hits,partition:job.payload.partition??null,split})}:{};
   return found.warnings?.length?{...result,...discovery,warnings:found.warnings}:{...result,...discovery};
  }
  throw new Error('unknown_job_kind');
