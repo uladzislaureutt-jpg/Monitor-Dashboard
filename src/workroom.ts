@@ -340,17 +340,59 @@ export async function updateWorkroomProfileLocale(config: WorkroomConfig, sessio
   return active;
 }
 
-export async function listWorkroomMessages(config: WorkroomConfig, session: WorkroomSession, signal?: AbortSignal) {
+// In-memory, one authenticated common-room view. Never seed this from the disk cache:
+// its contents might be from an older login or a different access policy.
+export type CommonFeedSnapshot = {
+  scope: string; token: string; stamp: string; messages: WorkroomMessage[];
+};
+
+function commonFeedStamp(rows: unknown): string | null {
+  if (!Array.isArray(rows) || rows.length > 100) return null;
+  const ids = new Set<string>();
+  const versions: string[][] = [];
+  for (const row of rows) {
+    if (!row || typeof row.id !== "string" || !UUID.test(row.id) || ids.has(row.id)
+      || typeof row.updated_at !== "string" || !Number.isFinite(Date.parse(row.updated_at))) return null;
+    ids.add(row.id);
+    // Preserve order and PostgreSQL's exact timestamp (including microseconds).
+    versions.push([row.id, row.updated_at]);
+  }
+  return JSON.stringify(versions);
+}
+
+export async function listWorkroomMessages(config: WorkroomConfig, session: WorkroomSession, signal?: AbortSignal, previous?: CommonFeedSnapshot | null) {
+  const scope = JSON.stringify([normalizeBaseUrl(config.url), config.roomKey, config.anonKey, session.userId]);
   const params = new URLSearchParams({
-    select: "id,room_key,kind,author_id,author_name,text,publication_title,publication_url,pinned,created_at,updated_at",
-    room_key: `eq.${config.roomKey}`,
-    order: "created_at.desc,id.desc",
-    limit: "100",
+    select: "id,updated_at", room_key: `eq.${config.roomKey}`, order: "created_at.desc,id.desc", limit: "100",
   });
-  const { payload, session: active } = await apiRequest(config, session, `/rest/v1/workroom_messages?${params.toString()}`, { signal });
-  const messages = (Array.isArray(payload) ? payload : []).map((row) => messageFromRow(row as Record<string, unknown>));
+  let readSession = session;
+  const read = () => apiRequest(config, readSession, `/rest/v1/workroom_messages?${params}`, { signal, cache: "no-store" });
+  const current = (active: WorkroomSession) => {
+    if (signal?.aborted || loadWorkroomSession()?.accessToken !== active.accessToken) {
+      throw new DOMException("Workroom session changed", "AbortError");
+    }
+  };
+  // Same RLS, filters, stable sort, and window as the body read. A count or
+  // a newest timestamp alone misses deletions, pin changes, and window rollover.
+  if (previous && previous.scope === scope && previous.token === session.accessToken) {
+    const probe = await read();
+    current(probe.session);
+    readSession = probe.session;
+    if (previous.token === probe.session.accessToken && commonFeedStamp(probe.payload) === previous.stamp) {
+      return { messages: previous.messages, session: probe.session, snapshot: previous };
+    }
+  }
+  params.set("select", "id,room_key,kind,author_id,author_name,text,publication_title,publication_url,pinned,created_at,updated_at");
+  const { payload, session: active } = await read();
+  current(active);
+  if (!Array.isArray(payload)) throw new Error("INVALID_WORKROOM_FEED");
+  const messages = payload.map((row) => messageFromRow(row as Record<string, unknown>));
+  // Baseline always describes the bodies we actually received, not an earlier
+  // manifest: an edit between the two requests must not poison the next poll.
+  const stamp = commonFeedStamp(payload);
+  const snapshot = stamp === null ? null : { scope, token: active.accessToken, stamp, messages };
   saveCachedMessages(config, active.userId, messages);
-  return { messages, session: active };
+  return { messages, session: active, snapshot };
 }
 
 export type WorkroomContact = { id: string; name: string; canReceive: boolean };
