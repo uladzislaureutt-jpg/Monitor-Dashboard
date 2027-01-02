@@ -29,7 +29,7 @@ function scenario(opts={}){
   if(u.pathname.endsWith('/runs')){
    if(opts.ghFailure)return response(opts.ghFailure)
    const s=u.searchParams.get('status'),list=s?runs[module].filter(r=>r.status===s):runs[module]
-   return Response.json({workflow_runs:list})
+   return Response.json({total_count:list.length,workflow_runs:list})
   }
   assert.equal(b.ref,'main');assert.equal(b.inputs.run_live,'true');assert.equal(b.inputs.preflight_only,'false')
   const field=module==='threads'?'window_hours':'lookback_hours';assert.ok(socialDepths.map(String).includes(b.inputs[field]));assert.equal(Object.keys(b.inputs).length,4)

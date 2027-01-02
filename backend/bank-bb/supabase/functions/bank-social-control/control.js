@@ -9,10 +9,10 @@ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}
 const active=['queued','in_progress','waiting','requested','pending']
 const cors={'Access-Control-Allow-Origin':'http://tauri.localhost','Access-Control-Allow-Headers':'authorization,content-type,x-monitor-key','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Cache-Control':'no-store'}
 const reply=(n,b={})=>Response.json(b,{status:n,headers:cors})
-const state=(x)=>x?{ready:true,status:x.status==='completed'?(x.conclusion||'completed'):x.status,id:String(x.id),time:x.created_at,seconds:Math.max(0,Math.round(((x.status==='completed'?Date.parse(x.updated_at):Date.now())-Date.parse(x.created_at))/1000))}:{ready:true,status:'idle'}
+const state=(x)=>x?{ready:true,status:x.status==='completed'?(x.conclusion||'completed'):(active.includes(x.status)?x.status:'requested'),id:String(x.id),time:x.created_at,seconds:Math.max(0,Math.round(((x.status==='completed'?Date.parse(x.updated_at):Date.now())-Date.parse(x.created_at))/1000))}:{ready:true,status:'idle'}
 const positiveInt=x=>Number.isSafeInteger(x)&&x>0
 async function readJson(r){if(!r.ok)throw Error('upstream');return r.json()}
-const validRuns=x=>Array.isArray(x?.workflow_runs)&&x.workflow_runs.every(r=>positiveInt(r.id)&&typeof r.status==='string'&&typeof r.display_title==='string'&&r.head_branch==='main')
+const validRuns=x=>Number.isSafeInteger(x?.total_count)&&x.total_count>=0&&Array.isArray(x.workflow_runs)&&x.workflow_runs.length<=x.total_count&&(x.total_count===0||x.workflow_runs.length>0)&&x.workflow_runs.every(r=>positiveInt(r.id)&&typeof r.status==='string'&&typeof r.display_title==='string'&&r.head_branch==='main')
 export async function control(req,env,send,admin){
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers:cors})
  if(!['GET','POST'].includes(req.method))return reply(405)
@@ -57,8 +57,12 @@ export async function control(req,env,send,admin){
    if(found){await finish(pending.request_id,'observed');if(!runs.some(x=>x.id===found.id))runs.unshift(found)}
    else return reply(200,{ready:true,status:Date.now()-Date.parse(pending.created_at)>900000?'dispatch_unknown':'requested'})
   }
-  const running=runs.find(x=>x.status!=='completed')
-  if(req.method==='GET')return reply(200,state(running||runs[0]))
+  const checkActive=async()=>{const rs=await Promise.all(active.map(s=>github('/runs?branch=main&status='+s+'&per_page=1').then(readJson)));if(!rs.every(validRuns))throw Error();return rs.flatMap(x=>x.workflow_runs).filter(x=>x.status!=='completed')}
+  let running=runs.find(x=>x.status!=='completed')
+  if(req.method==='GET'){
+   if(!running&&initial.total_count>runs.length)running=(await checkActive())[0];
+   return reply(200,state(running||runs[0]))
+  }
   if(running)return reply(409,state(running))
   const claim=await readJson(await sq('rpc/bank_social_claim_dispatch','POST',{p_module:module,p_request_id:data.request_id,p_hours:data.hours}))
   if(claim!==true)return reply(409,{ready:true,status:'requested'})
@@ -66,9 +70,7 @@ export async function control(req,env,send,admin){
   // since the first list. Check all supported active states, not just the recent page.
   let activeRuns
   try{
-   const rs=await Promise.all(active.map(s=>github('/runs?branch=main&status='+s+'&per_page=1').then(readJson)))
-   if(!rs.every(validRuns))throw Error()
-   activeRuns=rs.flatMap(x=>x.workflow_runs).filter(x=>x.status!=='completed')
+   activeRuns=await checkActive()
   }catch{await finish(data.request_id,'rejected');return reply(502)}
   if(activeRuns.length){await finish(data.request_id,'rejected');return reply(409,state(activeRuns[0]))}
   let result
