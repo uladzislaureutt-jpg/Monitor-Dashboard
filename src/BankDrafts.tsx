@@ -1,4 +1,5 @@
 import {threadTypes,threadType,threadLink,filterThreads,type ThreadType,type ThreadQueue} from "./bankThreadsData";
+import { bankSectionOrder } from "./bankEditorialOrder";
 import { BankTikTok } from "./BankTikTok";
 import { newCache, socialPart } from "./bankTikTokData";
 import { BankSocialControl } from "./BankSocialControl";
@@ -13,7 +14,9 @@ type Card = { id: string; title: string; source: string; text: string; sections:
   links: Link[]; kind: "story" | "article" | "direction"; topic?: string; published?: string;
   lead?: string; full_text?: string; text_status?: "full" | "partial" | "missing" | string;
   text_source?: string; text_length?: number; retrieved_at?: string | null; text_hash?: string | null;
-  original_url?: string; origin?: string };
+  original_url?: string; origin?: string;
+  editorial_rank_by_section?: Partial<Record<"1"|"2"|"3",number>>;
+  editorial_topic_id_by_section?: Partial<Record<"1"|"2"|"3",string>> };
 type Draft = { run_id: string; mode: string; start: string; end: string; items: Card[] };
 const url = "https://caskauzffgfjxiwiexhf.supabase.co/functions/v1/bank-drafts";
 import { ReportView } from "./views/ReportView";
@@ -140,7 +143,7 @@ export function BankDrafts({token,room,query,administrator=false}:{token:string;
   const visible=all.filter(c=>(!source||c.source===source)&&[c.title,c.source,c.lead??c.text,c.text,c.topic].join(" ").toLowerCase().includes(query.trim().toLowerCase())&&
    (filter==="hidden"?marks[c.id]==="hidden":filter==="flag"?marks[c.id]==="flag":marks[c.id]!=="hidden"&&(filter==="all"||c.kind===filter)));
  function block(i:number){
-   const group=visible.filter(c=>c.sections.includes(i));
+   const group=bankSectionOrder(visible.filter(c=>c.sections.includes(i)),i);
    const topics=Array.from(new Set(group.filter(c=>c.kind==="story").map(c=>c.title).concat(group.flatMap(c=>c.topic?[c.topic]:[]))));
    const single=tr("Самостоятельные материалы","Самастойныя матэрыялы");
    const extras=group.filter(c=>c.kind!=="story"&&!c.topic);
