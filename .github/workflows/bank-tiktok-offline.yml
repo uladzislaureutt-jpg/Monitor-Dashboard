@@ -10,6 +10,8 @@ on:
       - 'src/BankDrafts.tsx'
       - 'src/BankTikTok.tsx'
       - 'src/bankThreadsData.ts'
+      - 'src/bankEditorialOrder.ts'
+      - 'scripts/bank-editorial-order.test.mjs'
       - 'scripts/bank-threads.test.mjs'
       - 'scripts/bank-tiktok-browser.py'
       - 'src/bankTikTokData.ts'
@@ -29,7 +31,7 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: npm run check
-      - run: node --experimental-strip-types --test scripts/bank-tiktok.test.mjs scripts/bank-threads.test.mjs scripts/bank-access-ui.test.mjs
+      - run: node --experimental-strip-types --test scripts/bank-tiktok.test.mjs scripts/bank-threads.test.mjs scripts/bank-access-ui.test.mjs scripts/bank-editorial-order.test.mjs
       - run: npm install --prefix "$RUNNER_TEMP/bank-pg" --no-audit --no-fund --ignore-scripts @electric-sql/pglite@0.3.15
       - run: PGLITE_PATH="$RUNNER_TEMP/bank-pg/node_modules/@electric-sql/pglite" node --test scripts/bank-tiktok-db.test.mjs scripts/bank-access-db.test.mjs
       - run: python3 -m pip install --disable-pip-version-check playwright==1.56.0

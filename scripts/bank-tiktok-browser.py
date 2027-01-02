@@ -30,7 +30,7 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
   with sync_playwright() as w:
    br=w.chromium.launch(executable_path=browser_bin,headless=True,args=['--no-sandbox'])
    page=br.new_page();page.set_default_timeout(12000)
-   reads=[]; errors=[];extra=[];patch=[];rev=[1];mods={};bad=[False];grant=[False];global_enabled=[True];grant_requests=[]
+   reads=[]; errors=[];extra=[];patch=[];rev=[1];mods={};bad=[False];grant=[False];global_enabled=[True];grant_requests=[];rank_mock=[False]
    meta={'run_id':'112','run_number':9,'generated_at':'2027-01-02T10:00:00Z','week_key':'2026-W53','lookback_hours':168,'item_count':1}
    prev={**meta,'run_id':'111','run_number':8,'item_count':0}
    card={'item_id':'222','bucket':'review','url':'https://www.tiktok.com/@test/video/222','title':'Банковская карточка','excerpt':'Контрольный лид','banks':['Банк'],'topic':'Карта','published_at':None}
@@ -39,6 +39,13 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
    def msg(code,text,**kw):
     return {'code':code,'url':'https://www.threads.com/@fixture/post/'+code,'text':text,'published':None,'banks':['Банк'],'likes':None,'views':None,'replies':None,'reposts':None,'quotes':None,**kw}
    thread_items=[msg('POST1','Исходный текст',is_reply=False,queue='approved'),msg('REPLY','Ответ к посту',is_reply=True,queue='review',parent_url='https://www.threads.com/@fixture/post/POST1',root_url='https://www.threads.com/@example/post/ROOT1'),msg('LEG01','Старое сообщение'),msg('REPL2','Ответ без связи',is_reply=True,queue='approved',parent_url='https://invalid.example/post/POST1')]
+   ranked_run={'run_id':'701','window_start':'2026-12-26T10:00:00Z','window_end':'2027-01-02T10:00:00Z'}
+   legacy_run={'run_id':'700','window_start':'2026-12-19T10:00:00Z','window_end':'2026-12-26T10:00:00Z'}
+   def rank_card(id,title,rank=None):
+    out={'id':id,'title':title,'source':'Fixture','kind':'article','sections':[1,2,3,4],'text':'Синтетический материал','links':[{'label':'Fixture','url':'https://example.invalid/'+id}]}
+    if rank is not None:out['editorial_rank_by_section']=rank
+    return out
+   rank_cards=[rank_card('legacy','Material D'),rank_card('c','Material C',{'1':2,'2':2,'3':3}),rank_card('b','Material B',{'1':3,'2':1,'3':1}),rank_card('a','Material A',{'1':1,'2':3,'3':2})]
    def mock(rt):
     q=rt.request;url=q.url
     if url.startswith(origin+'/') or url.startswith('data:'):return rt.continue_()
@@ -53,7 +60,12 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
     path=url.split('/functions/v1/')[1];status=200
     if q.method=='OPTIONS':return rt.fulfill(status=204,headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'GET,PATCH,OPTIONS'})
     reads.append((q.method,path))
-    if path.startswith('bank-drafts'):body={'runs':[],'states':[],'draft':None}
+    if path.startswith('bank-drafts'):
+     if rank_mock[0]:
+      is_legacy=path.endswith('run=700');rr=legacy_run if is_legacy else ranked_run
+      items=[{k:v for k,v in c.items() if k!='editorial_rank_by_section'} for c in rank_cards] if is_legacy else rank_cards
+      body={'runs':[ranked_run,legacy_run],'states':[],'draft':{'schema':'bank.draft.v1','mode':'automatic','run_id':rr['run_id'],'start':rr['window_start'],'end':rr['window_end'],'items':items}}
+     else:body={'runs':[],'states':[],'draft':None}
     elif path.startswith('bank-threads'):
      body={'runs':[thr,oldthr],'bundle':{**(oldthr if path.endswith('run=600') else thr),'items':[msg('LEG00','Неизвестный тип прошлого выпуска')] if path.endswith('run=600') else thread_items}}
     elif path=='bank-tiktok':body={'runs':[{**meta,'revision':rev[0]},{**prev,'revision':1}]}
@@ -116,6 +128,22 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
    assert len(grant_requests)>=5,grant_requests
    assert not errors,(errors,extra);assert not extra,extra
    print('PASS bank grants browser: real AccessProvider on synthetic account, grant, revoke, maintenance, admin-only nav.')
+   rank_mock[0]=True
+   page.goto(base+'?ranked')
+   heading=['1. Национальный банк Беларуси','2. Беларусбанк и другие банки','3. Экспертные оценки и экономика Беларуси','4. Международные рынки и банки']
+   orders=[['Material A','Material C','Material B','Material D'],['Material B','Material C','Material A','Material D'],['Material B','Material A','Material C','Material D'],['Material D','Material C','Material B','Material A']]
+   def check_rank(idx,expected):
+    section=page.locator('section.panel.bank-block').filter(has=page.get_by_role('heading',name=heading[idx],exact=True))
+    expect(section.locator('.publication-title')).to_have_text(expected)
+   for idx,seq in enumerate(orders):check_rank(idx,seq)
+   page.get_by_role('button',name='Беларусбанк и другие банки',exact=True).click()
+   check_rank(1,orders[1])
+   page.locator('.sidebar .nav-item').filter(has_text='Архив').click()
+   check_rank(1,orders[1])
+   page.locator('select.bank-select').first.select_option('700')
+   for idx in range(4):check_rank(idx,orders[3])
+   assert not errors,(errors,extra);assert not extra,extra
+   print('PASS bank editorial ordering: All sections, selected section, archive, legacy and IV unchanged.')
    br.close()
  finally:
   p.terminate()
