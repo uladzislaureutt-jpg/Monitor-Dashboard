@@ -1,4 +1,4 @@
-import {Candidate,QUERY,clean,domainOf,perigonBudget} from './core.ts';
+import {Candidate,QUERY,clean,domainOf,perigonBudget,normalizePerigonLimits} from './core.ts';
 import {helperOne,newscatcherPaging,newscatcherQuery} from './newscatcher-scope.ts';
 import {perigonURL} from './perigon-scope.ts';
 export type Runtime={db:any;secret:(...keys:string[])=>string;perigonKey:string;newscatcherKey:string};
@@ -22,9 +22,10 @@ export async function saveState(rt:Runtime,provider:string,info:any){must(await 
 export async function perigonLimits(rt:Runtime){
  const response=await fetch('https://api.perigon.io/v1/limits',{headers:{'x-api-key':rt.perigonKey},signal:AbortSignal.timeout(15000)});
  if(!response.ok)throw new Error('perigon_limits_'+response.status);const raw=await response.json();
- function find(key:string,v:any):any {if(v&&typeof v==='object'){if(key in v)return v[key];for(const x of Object.values(v)){const y=find(key,x);if(y!==undefined)return y;}}}
- const limits=Object.fromEntries(['requestsUsed','requestLimit','maxPageSize','paginationLimit','articleContentTruncation','since','lastMadeAt','resetAt'].map(k=>[k,find(k,raw)]).filter(([,v])=>v!==undefined));
- if(!Number.isFinite(Number(limits.requestsUsed))||!Number.isFinite(Number(limits.requestLimit)))throw new Error('perigon_unknown_quota_shape');
+ let limits:Record<string,any>;
+ try{limits=normalizePerigonLimits(raw);}catch(error){
+  await saveState(rt,'perigon',{configured:true,limits:{quotaKind:'unknown'}});throw error;
+ }
  await saveState(rt,'perigon',{configured:true,limits});return limits;
 }
 export async function newscatcherSubscription(rt:Runtime){
