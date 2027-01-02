@@ -14,6 +14,7 @@ export function BankTikTok({token,query,reload,only,cache,open}:{token:string;qu
   const cfg=loadWorkroomConfig();
   if(new URL(cfg.url).origin!=="https://kcmmnngcjfmyjzzczvko.supabase.co")throw Error("identity");
   const r=await fetch(bankTikTokURL+path,{method:patch?"PATCH":"GET",headers:{Authorization:"Bearer "+token,"x-monitor-key":cfg.anonKey,...(patch?{"Content-Type":"application/json"}:{})},body:patch?JSON.stringify(patch):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(25000)});
+  if(r.status===401||r.status===403)window.dispatchEvent(new Event("monitor:bank-access-denied"));
   if(!r.ok)throw Error(String(r.status));return r.json();
  }
  useEffect(()=>{

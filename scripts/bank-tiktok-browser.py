@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='bank-tiktok-browser-',dir=root) as tmp:
  (fixture/'test.tsx').write_text('''
 import React from "react";import{createRoot}from"react-dom/client";
 import{BankDrafts}from"/src/BankDrafts";import{I18nProvider}from"/src/i18n";import{ReportProvider}from"/src/reportWorkspace";
-createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvider scope="offline"><BankDrafts token="offline.actor" query="" room={null}/></ReportProvider></I18nProvider>)
+createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvider scope="offline"><BankDrafts administrator={new URL(location.href).searchParams.get("role")==="admin"} token="offline.actor" query="" room={null}/></ReportProvider></I18nProvider>)
 ''')
  origin=f'http://127.0.0.1:{port}';base=origin+'/'+fixture.name+'/index.html'
  p=subprocess.Popen(['node_modules/.bin/vite','--host','127.0.0.1','--port',str(port),'--strictPort'],stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
@@ -54,6 +54,7 @@ createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvide
    page.route('**/*',mock);page.on('pageerror',lambda e:errors.append(str(e)));page.goto(base)
    tk=page.get_by_role('region',name='TikTok');expect(tk.get_by_text('Очередь проверки · 1')).to_be_visible()
    expect(page.get_by_role('button',name='Threads',exact=True)).to_be_visible()
+   assert page.get_by_role("button",name="Данные",exact=True).count()==0
    page.get_by_role('button',name='TikTok',exact=True).click();expect(tk.get_by_role('combobox',name='TikTok')).to_be_visible()
    base_reads=len(reads);page.get_by_role('button',name='Обновить',exact=True).click()
    expect(tk.get_by_text('Очередь проверки · 1')).to_be_visible()
@@ -67,6 +68,7 @@ createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvide
    assert not errors,(errors,extra);assert not extra,extra
    assert [b['revision'] for b in patch]==[1,2,3,4],patch
    print('PASS Chromium: all sections, standalone, 0 hidden pulls, no-change refresh, move, remove, restore, conflict reload, historical empty run. Network: only local mocks.')
+   page.goto(base+'?role=admin');expect(page.get_by_role('button',name='Данные',exact=True)).to_be_visible()
    br.close()
  finally:
   p.terminate()

@@ -75,3 +75,26 @@ test('dashboard exposes TikTok independently of a Bank-BB or Threads run; standa
  assert.match(f,/\[\.\.\.labels,"Threads","TikTok"\]/);assert.match(f,/part===6\|\|part===0&&!source/);assert.match(f,/if\(socialOnly\)\{setBusy\(false\);setError\(false\);return\}/)
  assert.match(f,/socialOnly\?refreshSocial\(x=>x\+1\):refresh\(x=>x\+1\)/)
 })
+
+test('real content authorizer checks identity and fresh explicit role before listing or moderating',async()=>{
+ const {bankContentAccess,bankAdmin}=await import('../backend/bank-bb/supabase/functions/bank-tiktok/bank_auth.js')
+ const s=sim();let role='operator';const uid='a'.repeat(36);const origin='https://kcmmnngcjfmyjzzczvko.supabase.co';let checks=0,dbReads=0;
+ const req=(method,path='',body)=>new Request('https://fixture.invalid'+path,{method,headers:{Authorization:'Bearer fixture','x-monitor-key':'fixture-key'},body:body===undefined?undefined:JSON.stringify(body)})
+ const authSend=async(url,opt)=>{
+  if(url===origin+'/auth/v1/user'){checks++;return Response.json({id:uid})}
+  if(url===origin+'/rest/v1/rpc/monitor_bank_content_access')return Response.json(role?{uid,role}:null)
+  if(url.startsWith(origin+'/rest/v1/monitor_profiles?'))return Response.json([{id:uid,status:'active',password_change_required:false,is_admin:role==='admin'}])
+  assert.ok(url.startsWith(bankBase));dbReads++;
+  if(url.includes('rpc/bank_tiktok_moderate'))return Response.json(2)
+  return Response.json([])
+ }
+ const call=(method,path='',body)=>handle(req(method,path,body),{send:authSend,base:bankBase,key:'fixture',admin:bankContentAccess,writer:async()=>null})
+ assert.equal((await call('GET')).status,200)
+ assert.equal((await call('PATCH','?run=112',{item_id:'222',bucket:'hidden',revision:1})).status,200)
+ assert.equal(await bankAdmin(req('GET'),authSend),null)
+ role=null;const before=dbReads
+ assert.equal((await call('GET')).status,403)
+ assert.equal((await call('PATCH','?run=112',{item_id:'222',bucket:'review',revision:1})).status,403)
+ assert.equal(dbReads,before);assert.equal(checks,5)
+ role='admin';assert.equal((await call('GET')).status,200)
+})

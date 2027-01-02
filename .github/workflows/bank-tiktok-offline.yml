@@ -2,6 +2,11 @@ name: Bank TikTok offline contract
 on:
   pull_request:
     paths:
+      - 'src/App.tsx'
+      - 'src/views/DataView.tsx'
+      - 'src/views/ReportView.tsx'
+      - 'backend/supabase/bank_access.sql'
+      - 'scripts/bank-access*.test.mjs'
       - 'src/BankDrafts.tsx'
       - 'src/BankTikTok.tsx'
       - 'src/bankTikTokData.ts'
@@ -21,8 +26,8 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: npm run check
-      - run: node --experimental-strip-types --test scripts/bank-tiktok.test.mjs scripts/bank-threads.test.mjs
+      - run: node --experimental-strip-types --test scripts/bank-tiktok.test.mjs scripts/bank-threads.test.mjs scripts/bank-access-ui.test.mjs
       - run: npm install --prefix "$RUNNER_TEMP/bank-pg" --no-audit --no-fund --ignore-scripts @electric-sql/pglite@0.3.15
-      - run: PGLITE_PATH="$RUNNER_TEMP/bank-pg/node_modules/@electric-sql/pglite" node --test scripts/bank-tiktok-db.test.mjs
+      - run: PGLITE_PATH="$RUNNER_TEMP/bank-pg/node_modules/@electric-sql/pglite" node --test scripts/bank-tiktok-db.test.mjs scripts/bank-access-db.test.mjs
       - run: python3 -m pip install --disable-pip-version-check playwright==1.56.0
       - run: BANK_TIKTOK_CHROMIUM="$(command -v google-chrome)" python3 scripts/bank-tiktok-browser.py

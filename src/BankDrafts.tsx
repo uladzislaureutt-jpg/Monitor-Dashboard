@@ -23,7 +23,7 @@ type Run = {run_id:string;window_end:string;window_start:string};
 type Mark = "clear"|"flag"|"hidden";
 type Page = "dashboard"|"archive"|"report"|"analytics"|"sources"|"data"|"audio";
 const date=(v:string)=>new Date(v).toLocaleDateString("ru-RU",{timeZone:"Europe/Minsk"});
-export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query:string}){
+export function BankDrafts({token,room,query,administrator=false}:{token:string;room:ReactNode;query:string;administrator?:boolean}){
  const {locale,t}=useI18n();
  const tr=(ru:string,be:string)=>locale==="be"?be:ru;
  const report=useReportWorkspace();
@@ -49,6 +49,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
    const r=await fetch(url+path,{method:body?"PATCH":"GET",body:body?JSON.stringify(body):undefined,
     headers:{Authorization:"Bearer "+token,"x-monitor-key":cfg.anonKey,"Content-Type":"application/json"},
     cache:"no-store",redirect:"error",signal:AbortSignal.timeout(25000)});
+   if(r.status===401||r.status===403)window.dispatchEvent(new Event("monitor:bank-access-denied"));
    if(!r.ok)throw Error();
    return r.json();
  }
@@ -71,6 +72,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
  const flagged=all.filter(c=>marks[c.id]==="flag").length;
  const hidden=all.filter(c=>marks[c.id]==="hidden").length;
  function go(next:Page){
+   if(next==='data'&&!administrator)return;
    if(next==="dashboard")setRid("");
    setPage(next);setSource("");setPart(0);setFilter("all");
    document.querySelector(".bank-main")?.scrollTo(0,0);
@@ -157,16 +159,16 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
  }
  function nav(m:typeof menu[number]){
    const [id,icon,label]=m;
-   return <button key={id} className={"nav-item"+(page===id?" active":"")} onClick={()=>go(id)}><span className="nav-icon">{icon}</span>{label}{id==="report"&&!!report.items.length&&<span className="report-count-badge">{report.items.length}</span>}</button>
+   return id==='data'&&!administrator?null:<button key={id} className={"nav-item"+(page===id?" active":"")} onClick={()=>go(id)}><span className="nav-icon">{icon}</span>{label}{id==="report"&&!!report.items.length&&<span className="report-count-badge">{report.items.length}</span>}</button>
  }
  const metrics=[[articles.length,tr("публикаций","публікацый")],[sources.length,tr("источников","крыніц")],[active.filter(c=>c.kind==="story").length,tr("сюжетов","сюжэтаў")],[flagged,tr("с флажком","са сцяжком")],[report.items.length,tr("в редакторе","у рэдактары")]];
  return <div className="layout">
-   <aside className="sidebar"><div className="nav-label">{t("nav.label")}</div>{menu.slice(0,5).map(nav)}{room}{menu.slice(5).map(nav)}<div className="sidebar-spacer"/><button className="side-status side-status-button" onClick={()=>go("data")}><span className={"status-dot"+(busy?" pulse":"")}/><div><b>Bank-BB</b><small>{draft?date(draft.end):"Supabase"}</small></div></button></aside>
-   <main className="content bank-main">{page==="report"?<ReportView bank/>:page==="audio"?<TranscriptionView/>:<div className="view-stack">
+   <aside className="sidebar"><div className="nav-label">{t("nav.label")}</div>{menu.slice(0,5).map(nav)}{room}{menu.slice(5).map(nav)}<div className="sidebar-spacer"/><button className="side-status side-status-button" disabled={!administrator} onClick={()=>go("data")}><span className={"status-dot"+(busy?" pulse":"")}/><div><b>Bank-BB</b><small>{draft?date(draft.end):"Supabase"}</small></div></button></aside>
+   <main className="content bank-main">{page==="report"?<ReportView bank bankAdministrator={administrator}/>:page==="audio"?<TranscriptionView/>:<div className="view-stack">
     <section className="view-heading"><div><div className="eyebrow dark">BANK-BB</div><h2>{page==="dashboard"?tr("Мониторинг банковского сектора","Маніторынг банкаўскага сектара"):menu.find(x=>x[0]===page)?.[2]}</h2>
      {draft&&!socialPart(part)&&<p>{tr("Выпуск","Выпуск")} · {date(draft.start)} – {date(draft.end)} · {draft.mode==="reviewed"?tr("После редактуры","Пасля рэдагавання"):tr("Автоматический отбор","Аўтаматычны адбор")}</p>}</div>
      <button className="secondary-button" disabled={busy} onClick={()=>socialOnly?refreshSocial(x=>x+1):refresh(x=>x+1)}>{busy?tr("Загрузка…","Загрузка…"):tr("Обновить","Абнавіць")}</button></section>
-    {page==="data"&&<><BankControl token={token} labels={labels} done={()=>{setRid("");refresh(x=>x+1)}}/><BankSocialControl token={token}/></>}
+    {administrator&&page==="data"&&<><BankControl token={token} labels={labels} done={()=>{setRid("");refresh(x=>x+1)}}/><BankSocialControl token={token}/></>}
     {error&&<div role="alert" className="panel">{tr("Действие не выполнено. Проверьте подключение и обновите данные.","Дзеянне не выканана. Праверце падключэнне і абнавіце даныя.")}</div>}
     {!socialPart(part)&&!busy&&!draft&&!error&&<div className="panel">{tr("Выпусков пока нет","Выпускаў пакуль няма")}</div>}
     {page==="archive"&&<select className="bank-select" value={rid||runs[0]?.run_id||""} onChange={e=>setRid(e.target.value)}>{runs.map(r=><option key={r.run_id} value={r.run_id}>{date(r.window_start)} – {date(r.window_end)} · {r.run_id}</option>)}</select>}
@@ -184,7 +186,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
         const n=articles.filter(c=>c.sections.includes(i)).length;
         return <div key={i}><b>{labels[i]} · {n}</b><progress style={{width:"100%"}} max={articles.length||1} value={n}/></div>})}</section>}
       {page==="sources"&&<section className="panel bank-block">{sources.map(s=><button key={s} className="publication-title" onClick={()=>{go("archive");setSource(s)}}>{s} · {articles.filter(c=>c.source===s).length}</button>)}</section>}
-      {page==="data"&&<section className="panel bank-block"><h3>Bank-BB · Supabase</h3><p>{draft.run_id} · {all.length} {tr("материалов","матэрыялаў")}</p><p>{tr("Выпусков в архиве","Выпускаў у архіве")} · {runs.length}</p><button className="secondary-button" onClick={()=>{go("archive");setFilter("hidden")}}>{tr("Удалённые","Выдаленыя")} · {hidden}</button></section>}
+      {administrator&&page==="data"&&<section className="panel bank-block"><h3>Bank-BB · Supabase</h3><p>{draft.run_id} · {all.length} {tr("материалов","матэрыялаў")}</p><p>{tr("Выпусков в архиве","Выпускаў у архіве")} · {runs.length}</p><button className="secondary-button" onClick={()=>{go("archive");setFilter("hidden")}}>{tr("Удалённые","Выдаленыя")} · {hidden}</button></section>}
     </>}
    </div>}</main>
  </div>
@@ -211,7 +213,8 @@ function BankThreads({token,query,reload,only,open}:{token:string;query:string;r
      if(new URL(cfg.url).origin!=="https://kcmmnngcjfmyjzzczvko.supabase.co")throw Error();
      const r=await fetch("https://caskauzffgfjxiwiexhf.supabase.co/functions/v1/bank-threads?run="+encodeURIComponent(selected),{
        headers:{Authorization:"Bearer "+token,"x-monitor-key":cfg.anonKey},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(25000)});
-     if(!r.ok)throw Error();
+     if(r.status===401||r.status===403)window.dispatchEvent(new Event("monitor:bank-access-denied"));
+   if(!r.ok)throw Error();
      const result=await r.json();
      if(!Array.isArray(result.runs)||result.bundle&&!Array.isArray(result.bundle.items))throw Error();
      if(current)setData(result);
