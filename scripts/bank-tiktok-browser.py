@@ -34,6 +34,11 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
    meta={'run_id':'112','run_number':9,'generated_at':'2027-01-02T10:00:00Z','week_key':'2026-W53','lookback_hours':168,'item_count':1}
    prev={**meta,'run_id':'111','run_number':8,'item_count':0}
    card={'item_id':'222','bucket':'review','url':'https://www.tiktok.com/@test/video/222','title':'Банковская карточка','excerpt':'Контрольный лид','banks':['Банк'],'topic':'Карта','published_at':None}
+   thr={'run_id':'601','collected':'2027-01-02T10:00:00Z'}
+   oldthr={'run_id':'600','collected':'2026-12-26T10:00:00Z'}
+   def msg(code,text,**kw):
+    return {'code':code,'url':'https://www.threads.com/@fixture/post/'+code,'text':text,'published':None,'banks':['Банк'],'likes':None,'views':None,'replies':None,'reposts':None,'quotes':None,**kw}
+   thread_items=[msg('POST1','Исходный текст',is_reply=False,queue='approved'),msg('REPLY','Ответ к посту',is_reply=True,queue='review',parent_url='https://www.threads.com/@fixture/post/POST1',root_url='https://www.threads.com/@example/post/ROOT1'),msg('LEG01','Старое сообщение'),msg('REPL2','Ответ без связи',is_reply=True,queue='approved',parent_url='https://invalid.example/post/POST1')]
    def mock(rt):
     q=rt.request;url=q.url
     if url.startswith(origin+'/') or url.startswith('data:'):return rt.continue_()
@@ -49,7 +54,8 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
     if q.method=='OPTIONS':return rt.fulfill(status=204,headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'GET,PATCH,OPTIONS'})
     reads.append((q.method,path))
     if path.startswith('bank-drafts'):body={'runs':[],'states':[],'draft':None}
-    elif path.startswith('bank-threads'):body={'runs':[],'bundle':None}
+    elif path.startswith('bank-threads'):
+     body={'runs':[thr,oldthr],'bundle':{**(oldthr if path.endswith('run=600') else thr),'items':[msg('LEG00','Неизвестный тип прошлого выпуска')] if path.endswith('run=600') else thread_items}}
     elif path=='bank-tiktok':body={'runs':[{**meta,'revision':rev[0]},{**prev,'revision':1}]}
     elif path=='bank-tiktok?run=111':body={'bundle':{**prev,'revision':1,'items':[],'decisions':{}}}
     elif path=='bank-tiktok?run=112' and q.method=='PATCH':
@@ -64,6 +70,29 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
    tk=page.get_by_role('region',name='TikTok');expect(tk.get_by_text('Очередь проверки · 1')).to_be_visible()
    expect(page.get_by_role('button',name='Threads',exact=True)).to_be_visible()
    assert page.locator(".sidebar .nav-item").filter(has_text="Данные").count()==0
+   threads=page.get_by_role('region',name='Threads')
+   expect(threads.get_by_role('heading',name='Исходные посты · 1')).to_be_visible()
+   expect(threads.get_by_role('heading',name='Комментарии к постам · 2')).to_be_visible()
+   expect(threads.get_by_role('heading',name='Не определено · 1')).to_be_visible()
+   assert threads.get_by_role('button',name='Сообщение, на которое дан ответ').count()==1
+   assert threads.get_by_role('button',name='Начало ветки').count()==1
+   page.get_by_role('button',name='Threads',exact=True).click()
+   expect(threads.get_by_role('combobox',name='Threads',exact=True)).to_be_visible()
+   expect(threads.get_by_text('Ответ к посту',exact=True)).to_be_visible()
+   start_reads=len(reads)
+   threads.get_by_role('combobox',name='Тип сообщения Threads').select_option('reply')
+   expect(threads.get_by_text('Исходный текст',exact=True)).to_have_count(0)
+   expect(threads.get_by_text('Ответ к посту',exact=True)).to_be_visible()
+   threads.get_by_role('combobox',name='Статус Threads').select_option('review')
+   expect(threads.get_by_role('heading',name='Комментарии к постам · 1')).to_be_visible()
+   expect(threads.get_by_text('Ответ без связи',exact=True)).to_have_count(0)
+   assert len(reads)==start_reads,reads[start_reads:]
+   threads.get_by_role('combobox',name='Тип сообщения Threads').select_option('all')
+   threads.get_by_role('combobox',name='Статус Threads').select_option('all')
+   threads.get_by_role('combobox',name='Threads',exact=True).select_option('600')
+   expect(threads.get_by_role('heading',name='Не определено · 1')).to_be_visible()
+   expect(threads.get_by_text('Неизвестный тип прошлого выпуска',exact=True)).to_be_visible()
+   print('PASS Threads browser: main/reply/unknown grouping in All sections, independent tab, review filter with zero new reads, historical unknown and validated relations.')
    page.get_by_role('button',name='TikTok',exact=True).click();expect(tk.get_by_role('combobox',name='TikTok')).to_be_visible()
    base_reads=len(reads);page.get_by_role('button',name='Обновить',exact=True).click()
    expect(tk.get_by_text('Очередь проверки · 1')).to_be_visible()

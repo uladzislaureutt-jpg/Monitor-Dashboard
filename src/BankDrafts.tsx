@@ -1,3 +1,4 @@
+import {threadTypes,threadType,threadLink,filterThreads,type ThreadType,type ThreadQueue} from "./bankThreadsData";
 import { BankTikTok } from "./BankTikTok";
 import { newCache, socialPart } from "./bankTikTokData";
 import { BankSocialControl } from "./BankSocialControl";
@@ -193,7 +194,8 @@ export function BankDrafts({token,room,query,administrator=false}:{token:string;
 }
 
 type BankPost={code:string;url:string;text:string;published:string|null;banks:string[];
- likes:number|null;views:number|null;replies:number|null;reposts:number|null;quotes:number|null};
+ likes:number|null;views:number|null;replies:number|null;reposts:number|null;quotes:number|null;
+ is_reply?:boolean|null;queue?:"review"|"approved";parent_url?:string|null;root_url?:string|null};
 type ThreadRun={run_id:string;collected:string};
 type ThreadData={runs:ThreadRun[];bundle:(ThreadRun & {items:BankPost[]})|null};
 function BankThreads({token,query,reload,only,open}:{token:string;query:string;reload:number;only:boolean;open:(l:Link)=>void}){
@@ -203,6 +205,8 @@ function BankThreads({token,query,reload,only,open}:{token:string;query:string;r
  const [data,setData]=useState<ThreadData|null>(null);
  const [failed,setFailed]=useState(false);
  const [retry,again]=useState(0);
+ const [kind,setKind]=useState<ThreadType|"all">("all");
+ const [queue,setQueue]=useState<ThreadQueue|"all">("all");
  const report=useReportWorkspace();
  const selected=only?run:"";
  useEffect(()=>{
@@ -223,27 +227,51 @@ function BankThreads({token,query,reload,only,open}:{token:string;query:string;r
    return ()=>{current=false};
  },[token,reload,selected,retry]);
  const stamp=(v:string)=>new Date(v).toLocaleString("ru-RU",{timeZone:"Europe/Minsk",dateStyle:"short",timeStyle:"short"});
- const posts=(data?.bundle?.items||[]).filter(p=>[p.text,p.url,...p.banks].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
- return <section className="panel bank-block">
-   <div className="panel-head"><h3>5. Threads</h3><b>{posts.length}</b></div>
+ const posts=filterThreads(data?.bundle?.items||[],query,queue);
+ const labels:Record<ThreadType,string>={post:tr("Исходные посты","Зыходныя допісы"),reply:tr("Комментарии к постам","Каментарыі да допісаў"),unknown:tr("Не определено","Не вызначана")};
+ const counts=Object.fromEntries(threadTypes.map(v=>[v,posts.filter(p=>threadType(p)===v).length]));
+ const shown=kind==="all"?posts:posts.filter(p=>threadType(p)===kind);
+ function card(p:BankPost){
+       const title=p.banks.join(" · ")||tr("Банки Беларуси","Банкі Беларусі");
+       const prev=report.items.find(x=>x.url===p.url);
+       // The producer can provide already-recorded canonical relations. Do not
+       // infer a parent from neighboring cards, text, counters or URL structure.
+       const parent=threadType(p)==="reply"?threadLink(p.parent_url,p.code):null;
+       const root=threadType(p)==="reply"?threadLink(p.root_url,p.code):null;
+       return <article className="publication-card" key={p.code}>
+         <div className="publication-meta"><button className="bank-link" onClick={()=>open({label:"Threads",url:p.url})}>{p.url.split("/")[3]}</button>
+           {p.published&&stamp(p.published)}</div>
+         <h3>{title}</h3>
+         {p.queue&&<small>{p.queue==="review"?tr("На проверку оператору","На праверку аператару"):tr("Отобрано","Адабрана")}</small>}
+         <div className="bank-text">{p.text}</div>
+         {(parent||root)&&<div className="bank-controls">
+           {parent&&<button className="bank-link" onClick={()=>open({label:"Threads",url:parent})}>{tr("Сообщение, на которое дан ответ","Паведамленне, на якое дадзены адказ")}</button>}
+           {root&&root!==parent&&<button className="bank-link" onClick={()=>open({label:"Threads",url:root})}>{tr("Начало ветки","Пачатак галіны")}</button>}
+         </div>}
+         <small>{[[tr("Просмотры","Прагляды"),p.views],[tr("Лайки","Лайкі"),p.likes],[tr("Ответы","Адказы"),p.replies],[tr("Репосты","Рэпосты"),p.reposts],[tr("Цитаты","Цытаты"),p.quotes]].filter(pair=>pair[1]!=null).map(pair=>pair.join(" · ")).join("  /  ")}</small>
+         <div className="publication-actions"><button className={prev?"secondary-button":"primary-button"} disabled={!report.ready} onClick={()=>prev?report.remove(prev.documentUid):report.addManualItem({title,source:"Threads",region:"",text:p.text,url:p.url,quality:"partial"})}>{prev?tr("Убрать из обзора","Прыбраць з агляду"):tr("В обзор","У агляд")}</button></div>
+       </article>
+ }
+ return <section className="panel bank-block" aria-label="Threads">
+   <div className="panel-head"><h3>5. Threads</h3><b>{shown.length}</b></div>
    {failed?<div role="alert">{tr("Не удалось загрузить Threads","Не ўдалося загрузіць Threads")} <button className="secondary-button" onClick={()=>again(n=>n+1)}>{tr("Повторить","Паўтарыць")}</button></div>:
     !data?<p>{tr("Загрузка…","Загрузка…")}</p>:!data.bundle?<p>{tr("Банковских выпусков Threads пока нет","Банкаўскіх выпускаў Threads пакуль няма")}</p>:<>
      {only?<select className="bank-select" aria-label="Threads" value={selected} onChange={e=>setRun(e.target.value)}>
       <option value="">{tr("Последний сбор","Апошні збор")} · {stamp(data.runs[0].collected)}</option>
       {data.runs.slice(1).map(r=><option key={r.run_id} value={r.run_id}>{stamp(r.collected)}</option>)}
      </select>:<small>{tr("Последний сбор","Апошні збор")} · {stamp(data.bundle.collected)}</small>}
-     {!posts.length&&<p>{tr("Нет подходящих постов","Няма адпаведных допісаў")}</p>}
-     {posts.map(p=>{
-       const title=p.banks.join(" · ")||tr("Банки Беларуси","Банкі Беларусі");
-       const prev=report.items.find(x=>x.url===p.url);
-       return <article className="publication-card" key={p.code}>
-         <div className="publication-meta"><button className="bank-link" onClick={()=>open({label:"Threads",url:p.url})}>{p.url.split("/")[3]}</button>
-           {p.published&&stamp(p.published)}</div>
-         <h3>{title}</h3><div className="bank-text">{p.text}</div>
-         <small>{[[tr("Просмотры","Прагляды"),p.views],[tr("Лайки","Лайкі"),p.likes],[tr("Ответы","Адказы"),p.replies],[tr("Репосты","Рэпосты"),p.reposts],[tr("Цитаты","Цытаты"),p.quotes]].filter(pair=>pair[1]!=null).map(pair=>pair.join(" · ")).join("  /  ")}</small>
-         <div className="publication-actions"><button className={prev?"secondary-button":"primary-button"} disabled={!report.ready} onClick={()=>prev?report.remove(prev.documentUid):report.addManualItem({title,source:"Threads",region:"",text:p.text,url:p.url,quality:"partial"})}>{prev?tr("Убрать из обзора","Прыбраць з агляду"):tr("В обзор","У агляд")}</button></div>
-       </article>
-     })}
+     <div className="bank-controls">
+       <label>{tr("Тип сообщения","Тып паведамлення")} <select className="bank-select" aria-label={tr("Тип сообщения Threads","Тып паведамлення Threads")} value={kind} onChange={e=>setKind(e.target.value as ThreadType|"all")}>
+         <option value="all">{tr("Все типы","Усе тыпы")} ({posts.length})</option>
+         {threadTypes.map(v=><option value={v} key={v}>{labels[v]} ({counts[v]})</option>)}
+       </select></label>
+       <label>{tr("Статус","Стан")} <select className="bank-select" aria-label={tr("Статус Threads","Стан Threads")} value={queue} onChange={e=>setQueue(e.target.value as ThreadQueue|"all")}>
+         <option value="all">{tr("Все","Усе")}</option><option value="approved">{tr("Отобрано","Адабрана")}</option>
+         <option value="review">{tr("На проверку","На праверку")}</option><option value="unknown">{tr("Статус не указан","Стан не пазначаны")}</option>
+       </select></label>
+     </div>
+     {!shown.length&&<p>{tr("Нет подходящих сообщений","Няма адпаведных паведамленняў")}</p>}
+     {threadTypes.filter(v=>kind==="all"||kind===v).map(v=><section className="bank-block" key={v} aria-label={labels[v]}><h4>{labels[v]} · {counts[v]}</h4>{posts.filter(p=>threadType(p)===v).map(card)}</section>)}
     </>}
  </section>
 }
