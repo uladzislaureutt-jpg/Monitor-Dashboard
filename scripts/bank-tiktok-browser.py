@@ -77,7 +77,7 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
    assert not errors,(errors,extra);assert not extra,extra
    assert [b['revision'] for b in patch]==[1,2,3,4],patch
    print('PASS Chromium: all sections, standalone, 0 hidden pulls, no-change refresh, move, remove, restore, conflict reload, historical empty run. Network: only local mocks.')
-   page.goto(base+'?role=admin');expect(page.locator('.sidebar .nav-item').filter(has_text='Данные')).to_be_visible();expect(page.get_by_role('region',name='TikTok').get_by_text('Очередь проверки · 1')).to_be_visible()
+   page.goto(base+'?role=admin');expect(page.locator('.sidebar .nav-item').filter(has_text='Данные')).to_be_visible();expect(page.get_by_role('region',name='TikTok').get_by_text('Сравнения банков · 1')).to_be_visible()
    before=len(reads);page.goto(base+'?grants');expect(page.get_by_role('button',name='Права')).to_be_visible();assert len(reads)==before
    assert page.get_by_role('region',name='TikTok').count()==0
    grant[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('button',name='Права')).to_be_enabled();expect(page.get_by_role('region',name='TikTok')).to_be_visible();assert page.locator('.sidebar .nav-item').filter(has_text='Данные').count()==0
