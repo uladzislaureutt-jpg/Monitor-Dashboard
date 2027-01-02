@@ -18,7 +18,7 @@ import React from "react";import{createRoot}from"react-dom/client";
 import{BankDrafts}from"/src/BankDrafts";import{I18nProvider}from"/src/i18n";import{ReportProvider}from"/src/reportWorkspace";import{MonitorAccessProvider,useMonitorAccess}from"/src/access";
 const grants=new URL(location.href).searchParams.has("grants");
 if(grants){localStorage.setItem("monitor-workroom-network-config-v1",JSON.stringify({url:"https://kcmmnngcjfmyjzzczvko.supabase.co",anonKey:"fixture-key",roomKey:"fixture"}));localStorage.setItem("monitor-workroom-network-session-v1",JSON.stringify({userId:"00000000-0000-4000-8000-000000000002",accessToken:"fixture-token",refreshToken:"fixture-refresh",expiresAt:Date.now()+3600000,email:"fixture@example.invalid"}))}
-function GrantProbe(){const a=useMonitorAccess();return <><button onClick={()=>void a.refreshAccess()}>Права</button>{a.canOpenModule("bank_bb")&&<ReportProvider scope="grant-fixture"><BankDrafts administrator={a.profile.isAdmin} token={a.session.accessToken} query="" room={null}/></ReportProvider>}</>}
+function GrantProbe(){const a=useMonitorAccess();const [checking,setChecking]=React.useState(false);return <><button disabled={checking} onClick={()=>{setChecking(true);void a.refreshAccess().finally(()=>setChecking(false))}}>Права</button>{a.canOpenModule("bank_bb")&&<ReportProvider scope="grant-fixture"><BankDrafts administrator={a.profile.isAdmin} token={a.session.accessToken} query="" room={null}/></ReportProvider>}</>}
 createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<MonitorAccessProvider><GrantProbe/></MonitorAccessProvider>:<ReportProvider scope="offline"><BankDrafts administrator={new URL(location.href).searchParams.get("role")==="admin"} token="offline.actor" query="" room={null}/></ReportProvider>}</I18nProvider>)
 ''')
  origin=f'http://127.0.0.1:{port}';base=origin+'/'+fixture.name+'/index.html'
@@ -77,13 +77,13 @@ createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<Monit
    assert not errors,(errors,extra);assert not extra,extra
    assert [b['revision'] for b in patch]==[1,2,3,4],patch
    print('PASS Chromium: all sections, standalone, 0 hidden pulls, no-change refresh, move, remove, restore, conflict reload, historical empty run. Network: only local mocks.')
-   page.goto(base+'?role=admin');expect(page.locator('.sidebar .nav-item').filter(has_text='Данные')).to_be_visible()
+   page.goto(base+'?role=admin');expect(page.locator('.sidebar .nav-item').filter(has_text='Данные')).to_be_visible();expect(page.get_by_role('region',name='TikTok').get_by_text('Очередь проверки · 1')).to_be_visible()
    before=len(reads);page.goto(base+'?grants');expect(page.get_by_role('button',name='Права')).to_be_visible();assert len(reads)==before
    assert page.get_by_role('region',name='TikTok').count()==0
-   grant[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_be_visible();assert page.locator('.sidebar .nav-item').filter(has_text='Данные').count()==0
-   grant[0]=False;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_have_count(0)
-   grant[0]=True;global_enabled[0]=False;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_have_count(0)
-   global_enabled[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_be_visible()
+   grant[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('button',name='Права')).to_be_enabled();expect(page.get_by_role('region',name='TikTok')).to_be_visible();assert page.locator('.sidebar .nav-item').filter(has_text='Данные').count()==0
+   grant[0]=False;page.get_by_role('button',name='Права').click();expect(page.get_by_role('button',name='Права')).to_be_enabled();expect(page.get_by_role('region',name='TikTok')).to_have_count(0)
+   grant[0]=True;global_enabled[0]=False;page.get_by_role('button',name='Права').click();expect(page.get_by_role('button',name='Права')).to_be_enabled();expect(page.get_by_role('region',name='TikTok')).to_have_count(0)
+   global_enabled[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('button',name='Права')).to_be_enabled();expect(page.get_by_role('region',name='TikTok')).to_be_visible()
    assert len(grant_requests)>=5,grant_requests
    assert not errors,(errors,extra);assert not extra,extra
    print('PASS bank grants browser: real AccessProvider on synthetic account, grant, revoke, maintenance, admin-only nav.')
