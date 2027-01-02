@@ -1,0 +1,26 @@
+name: Bank TikTok offline contract
+on:
+  pull_request:
+    paths:
+      - 'src/BankDrafts.tsx'
+      - 'src/BankTikTok.tsx'
+      - 'src/bankTikTokData.ts'
+      - 'backend/bank-bb/**'
+      - 'scripts/bank-tiktok*.test.mjs'
+      - '.github/workflows/bank-tiktok-offline.yml'
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: node --experimental-strip-types --test scripts/bank-tiktok.test.mjs
+      - run: npm install --prefix "$RUNNER_TEMP/bank-pg" --no-audit --no-fund --ignore-scripts @electric-sql/pglite@0.3.15
+      - run: PGLITE_PATH="$RUNNER_TEMP/bank-pg/node_modules/@electric-sql/pglite" node --test scripts/bank-tiktok-db.test.mjs

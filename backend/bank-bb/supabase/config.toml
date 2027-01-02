@@ -1,0 +1,4 @@
+# Dedicated deployment directory. Never link this to the primary Monitor project.
+project_id = "caskauzffgfjxiwiexhf"
+[functions.bank-tiktok]
+verify_jwt = false
