@@ -65,3 +65,25 @@ export async function bankAdmin(req, send, readOnly=false) {
   pending.set(id,task)
   return task
 }
+
+// Content permission is deliberately checked fresh for every request. The
+// existing bankAdmin function is retained unchanged for administrative tools.
+// A successful identity check alone is not a bank content grant.
+export async function bankContentAccess(req, send) {
+  const auth = req.headers.get('authorization') || ''
+  const key = req.headers.get('x-monitor-key')
+  if (!key || !/^Bearer [\w.-]+$/.test(auth)) return null
+  try {
+    const opts = {headers:{Authorization:auth, apikey:key}, redirect:'error', cache:'no-store'}
+    const user = await send(room+'/auth/v1/user', opts)
+    if (!user.ok) return null
+    const uid = (await user.json()).id
+    if (typeof uid !== 'string' || !/^[a-f0-9-]{36}$/i.test(uid)) return null
+    const r = await send(room+'/rest/v1/rpc/monitor_bank_content_access', {
+      ...opts, method:'POST', headers:{...opts.headers,'Content-Type':'application/json'}, body:'{}'
+    })
+    if (!r.ok) return null
+    const p = await r.json()
+    return p?.uid===uid && (p.role==='admin'||p.role==='operator') ? {uid, role:p.role} : null
+  } catch { return null }
+}

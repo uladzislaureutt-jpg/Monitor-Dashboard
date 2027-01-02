@@ -468,6 +468,13 @@ export default function App() {
   const wReviewAllowed = access.profile.isAdmin || wReviewAccess?.enabled === true;
   const eventAllowed = access.canOpenModule("event_trace");
   const networksAllowed = access.canOpenModule("tiktok");
+  const bankAllowed = access.canOpenModule("bank_bb");
+  useEffect(() => { if (!bankAllowed) { setBankMode(false); setVisited(false); setBankQuery(""); } }, [bankAllowed]);
+  useEffect(() => {
+    const closeBank = () => { setBankMode(false); setVisited(false); setBankQuery(""); void access.refreshAccess(); };
+    window.addEventListener("monitor:bank-access-denied", closeBank);
+    return () => window.removeEventListener("monitor:bank-access-denied", closeBank);
+  }, [access.refreshAccess]);
   const monitorBlocked = !access.profile.isAdmin && (monitorKey === "world_trends" ? !access.canOpenModule("world_trends") : activeMonitorAccess?.enabled === false);
   useEffect(() => { if (!networksAllowed && networksOpen) setNetworksOpen(false); }, [networksAllowed, networksOpen]);
   useEffect(() => { if (!eventAllowed && eventOpen) setEventOpen(false); }, [eventAllowed, eventOpen]);
@@ -509,7 +516,7 @@ export default function App() {
     return <div className="access-shell"><div className="access-card suspended-card"><div className="brand-mark large">M</div><h1>{locale === "be" ? "Патрабуецца абнаўленне" : "Требуется обновление"}</h1><p>{locale === "be" ? `Версія Monitor ${appVersion} больш не падтрымліваецца. Мінімальная падтрымліваемая версія: ${effectiveMinimumVersion}.` : `Версия Monitor ${appVersion} больше не поддерживается. Минимальная поддерживаемая версия: ${effectiveMinimumVersion}.`}</p><button className="primary-button" onClick={access.logout}>{locale === "be" ? "Выйсці" : "Выйти"}</button></div></div>;
   }
 
-  const bank = bankMode && access.profile.isAdmin;
+  const bank = bankMode && bankAllowed;
   const workroomButton = <button
     className={`nav-item workroom-nav ${workroomOpen ? "active" : ""} ${workroomUnread ? "has-unread" : ""}`}
     onClick={() => setWorkroomOpen((value) => !value)}
@@ -544,12 +551,12 @@ export default function App() {
             setNetworksOpen(false); setWorkroomOpen(false); setSearchOpen(false);
           }}>{locale === "be" ? "Падзея" : "Событие"}</button>}
           {networksAllowed && <button className={networksOpen ? "active" : ""} onClick={() => { setBankMode(false); setEventOpen(false); setNetworksOpen(true); setWReviewOpen(false); setTranscriptionOpen(false); setWReviewDenied(false); setWorkroomOpen(false); }} title={locale === "be" ? "Сацыяльныя сеткі: TikTok і Threads" : "Социальные сети: TikTok и Threads"}>{locale === "be" ? "Сеткі" : "Сети"}</button>}
-          {access.profile.isAdmin && <button aria-pressed={bank} className={bank?"bank-tab active":"bank-tab"} onClick={()=>{setVisited(true);setBankMode(true);setSearchOpen(false);setEventOpen(false);setNetworksOpen(false);setWorkroomOpen(false);setTranscriptionOpen(false);setWReviewOpen(false);setWReviewDenied(false)}}>{locale==="be"?"Банкі":"Банки"}</button>}
+          {bankAllowed && <button aria-pressed={bank} className={bank?"bank-tab active":"bank-tab"} onClick={()=>{setVisited(true);setBankMode(true);setSearchOpen(false);setEventOpen(false);setNetworksOpen(false);setWorkroomOpen(false);setTranscriptionOpen(false);setWReviewOpen(false);setWReviewDenied(false)}}>{locale==="be"?"Банкі":"Банки"}</button>}
         </div>
         <button className="account-button" onClick={access.logout} title={locale === "be" ? "Выйсці" : "Выйти"}><span>{access.profile.displayName}</span><small>{access.profile.isAdmin ? (locale === "be" ? "адміністратар" : "администратор") : (locale === "be" ? "аператар" : "оператор")}</small></button>
       </div>
     </header>
-    {visited && access.profile.isAdmin && access.session && <div key={"bank-"+access.session.userId} style={{display:bank?"contents":"none"}}><ReportProvider scope={"bank_bb_"+access.session.userId}><BankDrafts token={access.session.accessToken} room={workroomButton} query={bankQuery}/></ReportProvider></div>}
+    {visited && bankAllowed && access.session && <div key={"bank-"+access.session.userId+"-"+access.profile.isAdmin} style={{display:bank?"contents":"none"}}><ReportProvider scope={"bank_bb_"+access.session.userId}><BankDrafts administrator={access.profile.isAdmin} token={access.session.accessToken} room={workroomButton} query={bankQuery}/></ReportProvider></div>}
     {!bank && <div key="standard" className={`layout${eventOpen && eventAllowed ? " event-trace-layout" : ""}`}>{!(eventOpen && eventAllowed) && <aside className="sidebar">{networksOpen && networksAllowed ? <><div className="nav-label">{locale === "be" ? "Сеткі" : "Сети"}</div>
         <button className={`nav-item ${networksPlatform === "tiktok" && networksPage === "home" ? "active" : ""}`}
           onClick={() => { setNetworksPlatform("tiktok"); setNetworksPage("home"); }}>

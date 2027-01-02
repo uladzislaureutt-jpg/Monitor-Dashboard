@@ -91,7 +91,7 @@ function lintEditorialText(text: string): EditorialLintIssue[] {
   return issues.slice(0, 60);
 }
 
-export function ReportView({bank=false}:{bank?:boolean}={}) {
+export function ReportView({bank=false,bankAdministrator=false}:{bank?:boolean;bankAdministrator?:boolean}={}) {
   const { locale } = useI18n();
   const report = useReportWorkspace();
   const reportMonitorKey = bank ? (locale==="be"?"bank_be":"bank_ru") : desktopApi.activeMonitorKey();
@@ -239,6 +239,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
     let cancelled = false;
     if (isLMonitor || !active?.documentUid) { setAiRuns(0); return () => { cancelled = true; }; }
     if (bank) {
+      if (!bankAdministrator) { setAiRuns(0); return () => { cancelled = true; }; }
       setAiRuns(null);
       bankAiUsage(active.documentUid)
         .then(({ appliedCount }) => { if (!cancelled) setAiRuns(Math.max(0, Math.min(MAX_BANK_AI_APPLICATIONS, appliedCount))); })
@@ -253,7 +254,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
       })
       .catch(() => { if (!cancelled) setAiRuns(0); });
     return () => { cancelled = true; };
-  }, [active?.documentUid, isLMonitor, bank]);
+  }, [active?.documentUid, isLMonitor, bank, bankAdministrator]);
 
   function qualityLabel(item: ReportDraftItem) {
     if (item.sourceQuality === "full") return item.sourceOrigin === "manual" ? tx.manual : tx.full;
@@ -277,7 +278,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   }
 
   async function fetchSelectedFullText() {
-    if (!bank || !active || fullTextBusy) return;
+    if (!bank || !bankAdministrator || !active || fullTextBusy) return;
     const target = active;
     if (!/^https?:\/\//i.test(target.url)) { setError(be ? "У публікацыі няма HTTP-спасылкі на арыгінал." : "У публикации нет HTTP-ссылки на оригинал."); return; }
     if (target.sourceQuality === "full" && target.sourceOrigin !== "excerpt") { setStatus(be ? "Поўны тэкст ужо ёсць у рэдактары." : "Полный текст уже есть в редакторе."); return; }
@@ -348,7 +349,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   }
 
   async function applyAiCompression() {
-    if (bank) { await applyBankAiCompression(); return; }
+    if (bank) { if(bankAdministrator) await applyBankAiCompression(); return; }
     if (!active || active.sourceQuality !== "full" || aiBusy) return;
     const usedRuns = aiRuns ?? 0;
     if (usedRuns >= MAX_AI_COMPRESSION_RUNS) { setError(tx.aiLimitReached); return; }
@@ -372,7 +373,7 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
   }
 
   async function applyBankAiCompression() {
-    if (!active || active.sourceQuality !== "full" || aiBusy) return;
+    if (!bankAdministrator || !active || active.sourceQuality !== "full" || aiBusy) return;
     const target = active;
     const usedRuns = aiRuns ?? 0;
     if (usedRuns >= MAX_BANK_AI_APPLICATIONS) { setError(tx.aiLimitReached); return; }
@@ -553,11 +554,11 @@ export function ReportView({bank=false}:{bank?:boolean}={}) {
           {active.retrievedAt && <span>{be ? "Атрымана" : "Получено"}: {new Date(active.retrievedAt).toLocaleString(be ? "be-BY" : "ru-RU")}</span>}
           {active.textHash && <span title={active.textHash}>{be ? "Хэш" : "Хэш"}: {active.textHash.slice(0, 12)}…</span>}
         </div>}
-        {active.sourceQuality !== "full" && <div className="report-source-warning"><div><b>{qualityLabel(active)}</b><p>{tx.needsReview}</p></div><div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center"}}>{bank && <button className="primary-button small-button" disabled={fullTextBusy || !active.url} onClick={() => void fetchSelectedFullText()}>{fullTextBusy ? (be ? "Атрыманне поўнага тэксту…" : "Получение полного текста…") : (be ? "Атрымаць поўны тэкст" : "Получить полный текст")}</button>}<button className="secondary-button small-button" onClick={() => { setManualOpen((value) => !value); if (!manualText) setManualText(""); }}>{active.sourceQuality === "partial" ? tx.replaceFull : tx.pasteFull}</button></div></div>}
+        {active.sourceQuality !== "full" && <div className="report-source-warning"><div><b>{qualityLabel(active)}</b><p>{tx.needsReview}</p></div><div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center"}}>{bank && bankAdministrator && <button className="primary-button small-button" disabled={fullTextBusy || !active.url} onClick={() => void fetchSelectedFullText()}>{fullTextBusy ? (be ? "Атрыманне поўнага тэксту…" : "Получение полного текста…") : (be ? "Атрымаць поўны тэкст" : "Получить полный текст")}</button>}<button className="secondary-button small-button" onClick={() => { setManualOpen((value) => !value); if (!manualText) setManualText(""); }}>{active.sourceQuality === "partial" ? tx.replaceFull : tx.pasteFull}</button></div></div>}
         {manualOpen && active.sourceQuality !== "full" && <div className="report-manual-source"><p>{tx.pasteHelp}</p><textarea value={manualText} onChange={(e) => setManualText(e.target.value)} placeholder={tx.pastePlaceholder} /><div><button className="primary-button small-button" disabled={!manualText.trim()} onClick={saveManualFullText}>{tx.saveManual}</button><button className="ghost-button small-button" onClick={() => { setManualOpen(false); setManualText(""); }}>{tx.cancel}</button></div></div>}
         <div className={`report-compression-panel ${active.sourceQuality !== "full" ? "disabled" : ""}`}>
           <div className="report-compression-head"><div><b>{isLMonitor ? tx.exact : tx.compression}</b><span>{isLMonitor ? tx.exactHelp : tx.aiHelp}</span></div><label><select value={compressionMode} onChange={(e) => setCompressionMode(e.target.value as CompressionMode)} disabled={active.sourceQuality !== "full" || aiBusy}><option value="auto">{tx.compressionAuto}</option>{isLMonitor && <option value="light">{tx.compressionMinimum}</option>}<option value="standard">{tx.compressionStandard}</option><option value="maximum">{tx.compressionMaximum}</option><option value="extract">{tx.compressionExtract}</option></select></label></div>
-          <div className="report-compression-actions">{isLMonitor && <button className="secondary-button small-button" disabled={translationBusy || aiBusy || !active.sourceText.trim()} onClick={()=>translateSelectedArticle("gemini")}>{translationBusy ? "Gemini…" : (be ? "Перакласці на рускую (Gemini)" : "Перевести на русский (Gemini)")}</button>}<button className="secondary-button small-button" disabled={active.sourceQuality !== "full" || aiBusy} onClick={applyExactCompression}>{tx.exact}</button>{!isLMonitor && <button className="primary-button small-button" disabled={active.sourceQuality !== "full" || aiBusy || aiLimitReached || aiRuns === null} onClick={applyAiCompression}>{aiBusy ? tx.aiRunning : tx.ai}</button>}<span>{be ? "Бягучае скарачэнне" : "Текущее сокращение"}: {compressionReduction(compressionDisplayBasis(active, isLMonitor ? "l" : "sep"), active.editorialText)}%</span>{!isLMonitor && <span>{tx.aiLimit}: {aiRuns ?? "…"}/{MAX_AI_COMPRESSION_RUNS}</span>}</div>
+          <div className="report-compression-actions">{isLMonitor && <button className="secondary-button small-button" disabled={translationBusy || aiBusy || !active.sourceText.trim()} onClick={()=>translateSelectedArticle("gemini")}>{translationBusy ? "Gemini…" : (be ? "Перакласці на рускую (Gemini)" : "Перевести на русский (Gemini)")}</button>}<button className="secondary-button small-button" disabled={active.sourceQuality !== "full" || aiBusy} onClick={applyExactCompression}>{tx.exact}</button>{!isLMonitor && (!bank || bankAdministrator) && <button className="primary-button small-button" disabled={active.sourceQuality !== "full" || aiBusy || aiLimitReached || aiRuns === null} onClick={applyAiCompression}>{aiBusy ? tx.aiRunning : tx.ai}</button>}<span>{be ? "Бягучае скарачэнне" : "Текущее сокращение"}: {compressionReduction(compressionDisplayBasis(active, isLMonitor ? "l" : "sep"), active.editorialText)}%</span>{!isLMonitor && (!bank || bankAdministrator) && <span>{tx.aiLimit}: {aiRuns ?? "…"}/{MAX_AI_COMPRESSION_RUNS}</span>}</div>
           {isLMonitor && <details className="report-translation-stats">
             <summary>{be ? "Статыстыка Gemini" : "Статистика Gemini"}</summary>
             <p>{be ? "Сёння" : "Сегодня"} · {todayTranslations("gemini").length} / {todayTranslations("gemini").reduce((sum, entry) => sum + entry.total, 0).toLocaleString(locale)} {be ? "токенаў" : "токенов"}</p>
