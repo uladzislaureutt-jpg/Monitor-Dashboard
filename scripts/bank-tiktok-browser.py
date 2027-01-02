@@ -15,8 +15,11 @@ with tempfile.TemporaryDirectory(prefix='bank-tiktok-browser-',dir=root) as tmp:
  (fixture/'index.html').write_text('<div id="root"></div><script type="module" src="./test.tsx"></script>')
  (fixture/'test.tsx').write_text('''
 import React from "react";import{createRoot}from"react-dom/client";
-import{BankDrafts}from"/src/BankDrafts";import{I18nProvider}from"/src/i18n";import{ReportProvider}from"/src/reportWorkspace";
-createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvider scope="offline"><BankDrafts administrator={new URL(location.href).searchParams.get("role")==="admin"} token="offline.actor" query="" room={null}/></ReportProvider></I18nProvider>)
+import{BankDrafts}from"/src/BankDrafts";import{I18nProvider}from"/src/i18n";import{ReportProvider}from"/src/reportWorkspace";import{MonitorAccessProvider,useMonitorAccess}from"/src/access";
+const grants=new URL(location.href).searchParams.has("grants");
+if(grants){localStorage.setItem("monitor-workroom-network-config-v1",JSON.stringify({url:"https://kcmmnngcjfmyjzzczvko.supabase.co",anonKey:"fixture-key",roomKey:"fixture"}));localStorage.setItem("monitor-workroom-network-session-v1",JSON.stringify({userId:"00000000-0000-4000-8000-000000000002",accessToken:"fixture-token",refreshToken:"fixture-refresh",expiresAt:Date.now()+3600000,email:"fixture@example.invalid"}))}
+function GrantProbe(){const a=useMonitorAccess();return <><button onClick={()=>void a.refreshAccess()}>Права</button>{a.canOpenModule("bank_bb")&&<ReportProvider scope="grant-fixture"><BankDrafts administrator={a.profile.isAdmin} token={a.session.accessToken} query="" room={null}/></ReportProvider>}</>}
+createRoot(document.getElementById("root")!).render(<I18nProvider>{grants?<MonitorAccessProvider><GrantProbe/></MonitorAccessProvider>:<ReportProvider scope="offline"><BankDrafts administrator={new URL(location.href).searchParams.get("role")==="admin"} token="offline.actor" query="" room={null}/></ReportProvider>}</I18nProvider>)
 ''')
  origin=f'http://127.0.0.1:{port}';base=origin+'/'+fixture.name+'/index.html'
  p=subprocess.Popen(['node_modules/.bin/vite','--host','127.0.0.1','--port',str(port),'--strictPort'],stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
@@ -27,13 +30,19 @@ createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvide
   with sync_playwright() as w:
    br=w.chromium.launch(executable_path=browser_bin,headless=True,args=['--no-sandbox'])
    page=br.new_page();page.set_default_timeout(12000)
-   reads=[]; errors=[];extra=[];patch=[];rev=[1];mods={};bad=[False]
+   reads=[]; errors=[];extra=[];patch=[];rev=[1];mods={};bad=[False];grant=[False];global_enabled=[True];grant_requests=[]
    meta={'run_id':'112','run_number':9,'generated_at':'2027-01-02T10:00:00Z','week_key':'2026-W53','lookback_hours':168,'item_count':1}
    prev={**meta,'run_id':'111','run_number':8,'item_count':0}
    card={'item_id':'222','bucket':'review','url':'https://www.tiktok.com/@test/video/222','title':'Банковская карточка','excerpt':'Контрольный лид','banks':['Банк'],'topic':'Карта','published_at':None}
    def mock(rt):
     q=rt.request;url=q.url
     if url.startswith(origin+'/') or url.startswith('data:'):return rt.continue_()
+    if url=='https://kcmmnngcjfmyjzzczvko.supabase.co/rest/v1/rpc/monitor_access_snapshot':
+     headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'POST,OPTIONS'}
+     if q.method=='OPTIONS':return rt.fulfill(status=204,headers=headers)
+     assert q.headers.get('authorization')=='Bearer fixture-token'
+     grant_requests.append('snapshot')
+     return rt.fulfill(status=200,json={'profile':{'id':'00000000-0000-4000-8000-000000000002','display_name':'Fixture','email':'fixture@example.invalid','is_admin':False,'name_confirmed':True,'status':'active','locale':'ru'},'globals':[{'monitor_key':'bank_bb','enabled':global_enabled[0]}],'personal':[{'monitor_key':'bank_bb','enabled':grant[0]}]},headers=headers)
     if not url.startswith('https://caskauzffgfjxiwiexhf.supabase.co/functions/v1/bank-'):
      extra.append(url.split('?')[0]);return rt.abort()
     path=url.split('/functions/v1/')[1];status=200
@@ -54,7 +63,7 @@ createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvide
    page.route('**/*',mock);page.on('pageerror',lambda e:errors.append(str(e)));page.goto(base)
    tk=page.get_by_role('region',name='TikTok');expect(tk.get_by_text('Очередь проверки · 1')).to_be_visible()
    expect(page.get_by_role('button',name='Threads',exact=True)).to_be_visible()
-   assert page.get_by_role("button",name="Данные",exact=True).count()==0
+   assert page.locator(".sidebar .nav-item").filter(has_text="Данные").count()==0
    page.get_by_role('button',name='TikTok',exact=True).click();expect(tk.get_by_role('combobox',name='TikTok')).to_be_visible()
    base_reads=len(reads);page.get_by_role('button',name='Обновить',exact=True).click()
    expect(tk.get_by_text('Очередь проверки · 1')).to_be_visible()
@@ -68,7 +77,16 @@ createRoot(document.getElementById("root")!).render(<I18nProvider><ReportProvide
    assert not errors,(errors,extra);assert not extra,extra
    assert [b['revision'] for b in patch]==[1,2,3,4],patch
    print('PASS Chromium: all sections, standalone, 0 hidden pulls, no-change refresh, move, remove, restore, conflict reload, historical empty run. Network: only local mocks.')
-   page.goto(base+'?role=admin');expect(page.get_by_role('button',name='Данные',exact=True)).to_be_visible()
+   page.goto(base+'?role=admin');expect(page.locator('.sidebar .nav-item').filter(has_text='Данные')).to_be_visible()
+   before=len(reads);page.goto(base+'?grants');expect(page.get_by_role('button',name='Права')).to_be_visible();assert len(reads)==before
+   assert page.get_by_role('region',name='TikTok').count()==0
+   grant[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_be_visible();assert page.locator('.sidebar .nav-item').filter(has_text='Данные').count()==0
+   grant[0]=False;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_have_count(0)
+   grant[0]=True;global_enabled[0]=False;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_have_count(0)
+   global_enabled[0]=True;page.get_by_role('button',name='Права').click();expect(page.get_by_role('region',name='TikTok')).to_be_visible()
+   assert len(grant_requests)>=5,grant_requests
+   assert not errors,(errors,extra);assert not extra,extra
+   print('PASS bank grants browser: real AccessProvider on synthetic account, grant, revoke, maintenance, admin-only nav.')
    br.close()
  finally:
   p.terminate()
