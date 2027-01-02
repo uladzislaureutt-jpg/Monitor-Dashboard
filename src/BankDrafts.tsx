@@ -1,5 +1,7 @@
+import { BankTikTok } from "./BankTikTok";
+import { newCache, socialPart } from "./bankTikTokData";
 import { BankControl } from "./BankControl";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { desktopApi } from "./api";
 import { useReportWorkspace } from "./reportWorkspace";
 import { loadWorkroomConfig } from "./workroom";
@@ -35,6 +37,9 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
  const [error,setError]=useState(false);
  const [reload,refresh]=useState(0);
  const [part,setPart]=useState(0);
+ const [socialReload,refreshSocial]=useState(0);
+ const socialOnly=page==="dashboard"&&socialPart(part);
+ const tiktokCache=useMemo(newCache,[token]);
  const labels=[tr("Все разделы","Усе раздзелы"),tr("Национальный банк Беларуси","Нацыянальны банк Беларусі"),tr("Беларусбанк и другие банки","Беларусбанк і іншыя банкі"),tr("Экспертные оценки и экономика Беларуси","Экспертныя ацэнкі і эканоміка Беларусі"),tr("Международные рынки и банки","Міжнародныя рынкі і банкі")];
  const menu:[Page,string,string][]=[["dashboard","▦",t("nav.dashboard")],["archive","▤",t("nav.archive")],["report","✎",t("nav.report")],["analytics","◫",t("nav.analytics")],["sources","◎",t("nav.sources")],["audio","◍",tr("Транскрипция","Транскрыпцыя")],["data","⇩",t("nav.data")]];
  async function request(path:string,body?:object){
@@ -47,6 +52,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
    return r.json();
  }
  useEffect(()=>{
+   if(socialOnly){setBusy(false);setError(false);return}
    let current=true;
    setBusy(true);setError(false);setDraft(null);
    Promise.all([request("?list=1"),request("?marks=1&run="+encodeURIComponent(rid))]).then(([list,result])=>{
@@ -56,7 +62,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
      setMarks(Object.fromEntries((result.states||[]).map((m:{item_id:string;state:Mark})=>[m.item_id,m.state])));
    }).catch(()=>{if(current)setError(true)}).finally(()=>{if(current)setBusy(false)});
    return ()=>{current=false};
- },[token,rid,reload]);
+ },[token,rid,reload,socialOnly]);
  const all=draft?.items||[];
  const active=all.filter(c=>!marks[c.id]||marks[c.id]==="clear");
  const articles=active.filter(c=>c.kind==="article");
@@ -157,20 +163,21 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
    <aside className="sidebar"><div className="nav-label">{t("nav.label")}</div>{menu.slice(0,5).map(nav)}{room}{menu.slice(5).map(nav)}<div className="sidebar-spacer"/><button className="side-status side-status-button" onClick={()=>go("data")}><span className={"status-dot"+(busy?" pulse":"")}/><div><b>Bank-BB</b><small>{draft?date(draft.end):"Supabase"}</small></div></button></aside>
    <main className="content bank-main">{page==="report"?<ReportView bank/>:page==="audio"?<TranscriptionView/>:<div className="view-stack">
     <section className="view-heading"><div><div className="eyebrow dark">BANK-BB</div><h2>{page==="dashboard"?tr("Мониторинг банковского сектора","Маніторынг банкаўскага сектара"):menu.find(x=>x[0]===page)?.[2]}</h2>
-     {draft&&part!==5&&<p>{tr("Выпуск","Выпуск")} · {date(draft.start)} – {date(draft.end)} · {draft.mode==="reviewed"?tr("После редактуры","Пасля рэдагавання"):tr("Автоматический отбор","Аўтаматычны адбор")}</p>}</div>
-     <button className="secondary-button" disabled={busy} onClick={()=>refresh(x=>x+1)}>{busy?tr("Загрузка…","Загрузка…"):tr("Обновить","Абнавіць")}</button></section>
+     {draft&&!socialPart(part)&&<p>{tr("Выпуск","Выпуск")} · {date(draft.start)} – {date(draft.end)} · {draft.mode==="reviewed"?tr("После редактуры","Пасля рэдагавання"):tr("Автоматический отбор","Аўтаматычны адбор")}</p>}</div>
+     <button className="secondary-button" disabled={busy} onClick={()=>socialOnly?refreshSocial(x=>x+1):refresh(x=>x+1)}>{busy?tr("Загрузка…","Загрузка…"):tr("Обновить","Абнавіць")}</button></section>
     {page==="data"&&<BankControl token={token} labels={labels} done={()=>{setRid("");refresh(x=>x+1)}}/>}
     {error&&<div role="alert" className="panel">{tr("Действие не выполнено. Проверьте подключение и обновите данные.","Дзеянне не выканана. Праверце падключэнне і абнавіце даныя.")}</div>}
-    {part!==5&&!busy&&!draft&&!error&&<div className="panel">{tr("Выпусков пока нет","Выпускаў пакуль няма")}</div>}
+    {!socialPart(part)&&!busy&&!draft&&!error&&<div className="panel">{tr("Выпусков пока нет","Выпускаў пакуль няма")}</div>}
     {page==="archive"&&<select className="bank-select" value={rid||runs[0]?.run_id||""} onChange={e=>setRid(e.target.value)}>{runs.map(r=><option key={r.run_id} value={r.run_id}>{date(r.window_start)} – {date(r.window_end)} · {r.run_id}</option>)}</select>}
-    {draft&&part!==5&&<div className="kpi-grid" style={{gridTemplateColumns:"repeat(5,minmax(0,1fr))"}}>{metrics.map(([n,label])=><div key={label} className="kpi"><strong>{n}</strong><span>{label}</span></div>)}</div>}
+    {draft&&!socialPart(part)&&<div className="kpi-grid" style={{gridTemplateColumns:"repeat(5,minmax(0,1fr))"}}>{metrics.map(([n,label])=><div key={label} className="kpi"><strong>{n}</strong><span>{label}</span></div>)}</div>}
       {(page==="dashboard"||page==="archive")&&<>
-       <div className="bank-controls">{(page==="dashboard"?[...labels,"Threads"]:labels).map((l,i)=><button key={i} className={part===i?"primary-button":"secondary-button"} aria-pressed={part===i} onClick={()=>{setPart(i);if(i===5){setFilter("all");setSource("")}}}>{l}</button>)}
-       {part!==5&&<select className="bank-select" value={filter} onChange={e=>setFilter(e.target.value)}>
+       <div className="bank-controls">{(page==="dashboard"?[...labels,"Threads","TikTok"]:labels).map((l,i)=><button key={i} className={part===i?"primary-button":"secondary-button"} aria-pressed={part===i} onClick={()=>{setPart(i);if(socialPart(i)){setFilter("all");setSource("")}}}>{l}</button>)}
+       {!socialPart(part)&&<select className="bank-select" value={filter} onChange={e=>setFilter(e.target.value)}>
        <option value="all">{tr("Все материалы","Усе матэрыялы")}</option><option value="story">{tr("Сюжеты","Сюжэты")}</option><option value="article">{tr("Публикации","Публікацыі")}</option><option value="flag">⚑ {tr("С флажком","Са сцяжком")} ({flagged})</option><option value="hidden">{tr("Удалённые","Выдаленыя")} ({hidden})</option></select>}
        {source&&<button className="secondary-button" onClick={()=>setSource("")}>{source} ×</button>}</div>
-       {draft&&part!==5&&(part?[part]:[1,2,3,4]).map(block)}
-       {page==="dashboard"&&(part===5||part===0&&!source&&["all","article"].includes(filter))&&<BankThreads token={token} query={query} reload={reload} only={part===5} open={open}/>}</>}
+       {draft&&!socialPart(part)&&(part?[part]:[1,2,3,4]).map(block)}
+       {page==="dashboard"&&(part===5||part===0&&!source&&["all","article"].includes(filter))&&<BankThreads token={token} query={query} reload={reload+socialReload} only={part===5} open={open}/>}
+       {page==="dashboard"&&(part===6||part===0&&!source&&["all","article"].includes(filter))&&<BankTikTok key={token} token={token} query={query} reload={reload+socialReload} only={part===6} cache={tiktokCache} open={open}/>}</>}
       {draft&&<>
       {page==="analytics"&&<section className="panel bank-block"><p>{tr("Без удалённых и отмеченных флажком. Одна публикация может входить в несколько разделов.","Без выдаленых і пазначаных сцяжком. Адна публікацыя можа ўваходзіць у некалькі раздзелаў.")}</p>{[1,2,3,4].map(i=>{
         const n=articles.filter(c=>c.sections.includes(i)).length;
