@@ -139,11 +139,14 @@ function AssistantPanel({
   }
 
   const newsdata = data?.providers.find(provider => provider.provider === "newsdata");
-  const perigon = data?.providers.find(provider => provider.provider === "perigon")?.info;
+  const perigonState = data?.providers.find(provider => provider.provider === "perigon");
+  const perigon = perigonState?.info;
   const newscatcher = data?.providers.find(provider => provider.provider === "newscatcher");
   const newsBalance = newscatcher?.info.subscription?.credits_balance ?? newscatcher?.info.balance;
   const newsUsage = data?.newscatcher_usage;
   const limits = perigon?.limits || {};
+  const grant = limits.quotaKind === "starter_grant";
+  const credits = grant || limits.quotaKind === "credit_balance";
   const cloro = data?.providers.find(provider => provider.provider === "cloro");
   const currents = data?.providers.find(provider => provider.provider === "currents");
   const thenews = data?.providers.find(provider => provider.provider === "thenews");
@@ -173,7 +176,7 @@ function AssistantPanel({
     <div className="kpi-grid">
       <article className="kpi"><strong>{data?.sources.length ?? "—"}</strong><span>Каталог · {new Set(data?.sources.map(source => source.country)).size} стран</span></article>
       <article className="kpi"><strong>{coverage}</strong><span>Источники с фактической выдачей API</span></article>
-      {!second && !express && <article className="kpi"><strong>{limits.requestsUsed ?? "—"} / {limits.requestLimit ?? 150}</strong><span>Perigon: использовано за расчётный месяц</span></article>}
+      {!second && !express && <article className="kpi"><strong>{credits ? (limits.remaining ?? "—") : (limits.requestsUsed ?? "—")}{grant ? " / " + limits.grantSize : credits ? "" : " / " + (limits.requestLimit ?? "—")}</strong><span>{grant ? "Perigon: остаток разовых кредитов" : credits ? "Perigon: остаток кредитов аккаунта" : limits.requestLimit != null ? "Perigon: использовано за расчётный месяц" : "Perigon: квота пока неизвестна"}</span>{perigonState?.updated_at && <small>Состояние на {new Date(perigonState.updated_at).toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})}</small>}</article>}
       {!express && <article className="kpi"><strong>{newsBalance ?? "—"}</strong><span>Newscatcher: общий остаток аккаунта</span>
         {newscatcher?.updated_at && newsBalance != null && <small>Проверено {new Date(newscatcher.updated_at).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" })} по Минску</small>}
       </article>}
@@ -182,7 +185,7 @@ function AssistantPanel({
       <article className="kpi"><strong>{currents?.info.limits?.remaining ?? "—"} / {currents?.info.limits?.limit ?? 250}</strong><span>Currents: остаток суточной квоты</span><small>{currents?.updated_at ? new Date(currents.updated_at).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }) : "Будет известен после первого запроса"}</small></article>
       <article className="kpi"><strong>{thenews?.info.limits?.remaining ?? "—"} / {thenews?.info.limits?.limit ?? 100}</strong><span>The News API: остаток суточной квоты</span><small>{thenews?.updated_at ? new Date(thenews.updated_at).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }) : "Будет известен после первого запроса"}</small></article></>}
     </div>
-    {!second && !express && <><p>Perigon: одна страница — один запрос, до {limits.maxPageSize ?? 100} результатов. Лимит — до {data?.settings.perigon_per_run ?? 8} запросов на сбор и 16 в сутки по Минску, резерв — 10 в месяц. Сброс: {limits.resetAt ? new Date(limits.resetAt).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }) : "—"}.</p>
+    {!second && !express && <><p>Perigon: одна страница — один запрос, до {limits.maxPageSize ?? 100} результатов. Лимит — до {data?.settings.perigon_per_run ?? 8} запросов на сбор и 16 в сутки по Минску, резерв — {data?.settings.perigon_reserve ?? 10}. {grant ? "Стартовый запас не пополняется ежемесячно." : credits ? "Указан последний подтверждённый остаток." : limits.resetAt ? "Сброс квоты: " + new Date(limits.resetAt).toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }) + "." : ""}</p>
     <p>Perigon за последние {data?.runs.length ?? 0} сборов — {perigonTotal ?? 0} запросов.</p></>}
     {!express && newsUsage && <p>Newscatcher за последние {newsUsage.days} дней — <strong>{newsUsage.credits} кр.</strong> · Оба помощника {newsUsage.assistant} кр. · Событие {newsUsage.event} кр.
       {newsUsage.diagnostic > 0 && <> · Диагностика {newsUsage.diagnostic} кр.</>}
