@@ -1,7 +1,8 @@
 import {PERIGON_CATALOG_QUERY,PERIGON_MAX_URL,budgetedCatalogPlans,catalogDomains,directCatalogPlans,perigonCatalog,perigonURL,sourcePatterns,splitPerigonPlan} from './perigon-scope.ts';
-import {searchPerigon} from './providers.ts';
-import {QUERY,ROLE_QUERY} from './core.ts';
+import {perigonLimits,searchPerigon} from './providers.ts';
+import {QUERY,ROLE_QUERY,normalizePerigonLimits,perigonBudget} from './core.ts';
 import type {Runtime,Run,Job} from './providers.ts';
+import {probe} from './probe.ts';
 import catalog from '../../../../tests/fixtures/perigon-catalog-20261202.json' with {type:'json'};
 const assert=(x:unknown)=>{if(!x)throw new Error('assertion failed');};
 const equal=(a:unknown,b:unknown)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw new Error(`Expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);};
@@ -83,4 +84,43 @@ Deno.test('an overfull first page splits only its approved domains into disjoint
  assert(parts[0].partition!==parts[1].partition);assert(parts.every(p=>p.page===0&&perigonURL(run,p).length<=PERIGON_MAX_URL));
  equal(splitPerigonPlan(parent,300,0,300),[]);equal(splitPerigonPlan(parent,439,1,300),[]);
  equal(splitPerigonPlan({...parent,source_domains:['ansa.it']},439,0,300),[]);
+});
+
+Deno.test('starter uses the non-renewable grant, ignores legacy reset/daily and period usage',()=>{
+ const source={credits:{allowance:0,grantBalance:804,remaining:804,periodUsed:2,resetAt:'2027-02-01'},tracking:{requestsUsed:39,requestLimit:150},limits:{maxPageSize:25}};
+ const q=normalizePerigonLimits(source);
+ equal([q.quotaKind,q.remaining,q.requestsUsed,q.requestLimit,q.maxPageSize,q.resetAt],['starter_grant',804,196,1000,25,undefined]);
+ equal(perigonBudget(q,8,10),8);
+ equal(perigonBudget(normalizePerigonLimits({credits:{allowance:0,grantBalance:13,remaining:13}}),8,10),3);
+ equal(perigonBudget(normalizePerigonLimits({credits:{allowance:0,grantBalance:0,remaining:0}}),8,10),0);
+});
+Deno.test('legacy and mixed plans retain independent units; no lifetime usage inferred from mixed grants',()=>{
+ const legacy=normalizePerigonLimits({tracking:{requestLimit:150,requestsUsed:39,since:'2026-12-19',resetAt:'2027-01-19'},social:{requestsUsed:12,requestLimit:500}});
+ equal([legacy.quotaKind,legacy.requestsUsed,legacy.remaining,legacy.resetAt],['legacy_requests',39,111,'2027-01-19']);
+ for(const credits of [{remaining:1100,grantBalance:1100,allowance:0},{remaining:300,grantBalance:100,allowance:250,periodUsed:50},{remaining:15}]){
+  const q=normalizePerigonLimits({credits});equal(q.quotaKind,'credit_balance');equal(q.remaining,credits.remaining);
+  equal(q.requestsUsed,undefined);equal(q.requestLimit,undefined);equal(q.resetAt,undefined);
+ }
+});
+Deno.test('malformed credit snapshot never borrows stale legacy, social, or null-as-zero values',()=>{
+ for(const raw of [{credits:{remaining:null},tracking:{requestLimit:150,requestsUsed:0}},{credits:{remaining:-1}},{social:{requestLimit:150,requestsUsed:0}},{tracking:{requestsUsed:1,requestLimit:null}}]){
+  let rejected=false;try{normalizePerigonLimits(raw);}catch{rejected=true;}assert(rejected);
+ }
+ equal(perigonBudget({}),0);equal(perigonBudget({quotaKind:'starter_grant',requestsUsed:0,requestLimit:1000}),0);
+});
+Deno.test('App quota refresh reads /limits once, exports compatible usage, writes no spend, and redacts raw data',async()=>{
+ const f=fixture(),old=globalThis.fetch,calls:string[]=[];
+ globalThis.fetch=async(url)=>{calls.push(String(url));return Response.json({credits:{remaining:997,grantBalance:997,allowance:0,periodUsed:0},keyStatuses:[{keyPreview:'do-not-store'}],social:{resetAt:'2027-02-01'}});};
+ try{const res:any=await probe(f.rt,{payload:{pages:[],skip_newscatcher:true}} as unknown as Job);
+  equal(calls,['https://api.perigon.io/v1/limits']);equal(f.reservations.length,0);
+  equal([f.cache().limits.requestsUsed,f.cache().limits.requestLimit,f.cache().limits.remaining],[3,1000,997]);
+  equal(res.perigon.measured_billable_delta,0);assert(!JSON.stringify(f.cache()).includes('do-not-store'));
+ }finally{globalThis.fetch=old;}
+});
+Deno.test('unknown new balance clears the old displayed account snapshot only',async()=>{
+ const f=fixture({limits:{requestLimit:150,requestsUsed:39}}),old=globalThis.fetch;
+ globalThis.fetch=async()=>Response.json({credits:{remaining:null}});
+ try{let rejected=false;try{await perigonLimits(f.rt);}catch{rejected=true;}assert(rejected);
+  equal(f.cache().limits,{quotaKind:'unknown'});equal(f.reservations.length,0);
+ }finally{globalThis.fetch=old;}
 });

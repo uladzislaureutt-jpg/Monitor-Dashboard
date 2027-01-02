@@ -207,12 +207,48 @@ export async function publisherCopyKey(source:string,body:string,published:strin
  return 'edition:copy:'+source+':'+new Date(published).toISOString().slice(0,16)+':'+await sha(normalized);
 }
 
+// Verified workspace limit, not a refill or a monthly search budget.
+// Perigon: https://perigon.io/docs/api/account-usage
+const STARTER_GRANT = 1000;
+function amount(value:unknown):number|null {
+ return typeof value==='number' && Number.isSafeInteger(value) && value>=0 ? value : null;
+}
+export function normalizePerigonLimits(raw:any):Record<string,any> {
+ const r=raw?.data??raw;
+ if(!r||typeof r!=='object')throw new Error('perigon_unknown_quota_shape');
+ const plan=r.limits??r;
+ const out:Record<string,any>={};
+ for(const key of ['maxPageSize','paginationLimit','articleContentTruncation']){
+  const value=plan[key]??r[key];if(amount(value)!==null)out[key]=value;
+ }
+ const credits=r.credits??plan.credits;
+ if(credits!==undefined&&credits!==null){
+  const remaining=amount(credits.remaining), allowance=amount(credits.allowance), grant=amount(credits.grantBalance);
+  if(remaining===null)throw new Error('perigon_unknown_credit_balance');
+  out.remaining=remaining;
+  // Do not mistake periodUsed, a monthly allowance or a reset date for
+  // lifetime grant usage. Expose the old numeric fields only if comparable.
+  if(allowance===0 && grant===remaining && remaining<=STARTER_GRANT){
+   return {...out,quotaKind:'starter_grant',renewable:false,requestLimit:STARTER_GRANT,
+    requestsUsed:STARTER_GRANT-remaining,grantSize:STARTER_GRANT};
+  }
+  return {...out,quotaKind:'credit_balance'};
+ }
+ const tracking=r.tracking??plan.tracking??r;
+ const limit=amount(tracking.requestLimit??plan.requestLimit),used=amount(tracking.requestsUsed);
+ if(limit===null||used===null)throw new Error('perigon_unknown_quota_shape');
+ for(const key of ['since','lastMadeAt','resetAt']){
+  if(typeof tracking[key]==='string'&&Number.isFinite(Date.parse(tracking[key])))out[key]=tracking[key];
+ }
+ return {...out,quotaKind:'legacy_requests',requestLimit:limit,requestsUsed:used,remaining:Math.max(0,limit-used)};
+}
 export function perigonBudget(info:Record<string,unknown>,max=4,reserve=10):number {
- const limit=Math.min(150,Number(info.requestLimit??150)),used=Number(info.requestsUsed??0);
- // A per-run allowance is a ceiling, not a daily pacing quota.
- // Preserve the hard monthly entitlement and the configured reserve.
- const remaining=Math.max(0,limit-used-reserve);
- return Math.max(0,Math.min(max,remaining));
+ const used=amount(info.requestsUsed),limit=amount(info.requestLimit);
+ const remaining=info.quotaKind==='starter_grant'||info.quotaKind==='credit_balance'?amount(info.remaining):
+  (used===null||limit===null?null:Math.max(0,limit-used));
+ // The database independently enforces the local per-run, daily and monthly
+ // safety ceilings. Never turn the workspace grant into a monthly allowance.
+ return remaining===null?0:Math.min(max,Math.max(0,remaining-reserve));
 }
 
 export function buildCard(c:Candidate,s:Source,uid:string,titleRu:string,leadRu:string,level:string,evidence:string,runId:string) {
