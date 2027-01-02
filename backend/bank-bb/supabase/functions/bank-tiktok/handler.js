@@ -13,7 +13,7 @@ export const groups=['accepted','comparison','review']
 export function writerKind(p) {
  if(p?.repository_id!=='1429340564'||p.repository_owner_id!=='341491410'||p.repository!==repo||p.ref!=='refs/heads/main'||!id(p.run_id)||!id(p.run_number))return ''
  if(p.workflow_ref===folder+'tiktok-banks.yml'+main&&['workflow_dispatch','schedule'].includes(p.event_name))return 'live'
- if(p.workflow_ref===folder+'publish-saved-tiktok-banks.yml'+main&&p.event_name==='workflow_dispatch')return 'replay'
+ if(p.workflow_ref===folder+'publish-saved-tiktok-banks.yml'+main&&['workflow_dispatch','push'].includes(p.event_name))return 'replay'
  return ''
 }
 export function normalize(b,p,kind){

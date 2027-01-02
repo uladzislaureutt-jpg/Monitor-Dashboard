@@ -29,7 +29,7 @@ test('issuer verified before strict owner/repository/ref/workflow/event/run scop
  assert.equal(writerKind(claims),'live');for(const k of ['repository','repository_id','repository_owner_id','ref','workflow_ref','event_name','run_id','run_number'])assert.equal(writerKind({...claims,[k]:'unrelated'}),'')
  assert.equal(normalize({...bundle,run_id:'113'},claims,'live'),null)
  const replay={...claims,workflow_ref:repo+'/.github/workflows/publish-saved-tiktok-banks.yml@refs/heads/main',run_id:'333'}
- assert.equal(writerKind(replay),'replay');assert.equal(writerKind({...replay,event_name:'schedule'}),'')
+ assert.equal(writerKind(replay),'replay');assert.equal(writerKind({...replay,event_name:'push'}),'replay');assert.equal(writerKind({...replay,event_name:'schedule'}),'')
  const b={...bundle,run_id:'53281052989',source_artifact_id:'18459875430'}
  assert.ok(normalize(b,replay,'replay'));assert.equal(normalize({...b,source_artifact_id:'111'},replay,'replay'),null);assert.equal(normalize(b,claims,'live'),null)
 })

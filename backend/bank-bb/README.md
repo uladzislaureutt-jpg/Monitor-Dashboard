@@ -1,0 +1,8 @@
+# Bank TikTok: account 2 only
+
+Run Supabase CLI from this directory only, explicitly bound to the Bank-BB project `caskauzffgfjxiwiexhf`. The standard `backend/supabase` and primary-project migrations are not involved. SQL and Edge Function deployment must precede producer publication and desktop rollout. The gateway's generic JWT check is disabled on this single function because it implements independent GitHub-JWKS writer and existing bank-workroom reader authentication. Never publish a service key to the Windows client/producer.
+
+- GET (bank admin): up to 100 run headers, latest first, no items. GET ?run=<original run id>: only that bundle and current operator decisions. The desktop rechecks headers on refresh; up to three previously selected bundles are cached only for the current session token.
+- PATCH ?run=<run id> with item_id, bucket and expected revision: fresh bank authorization; revisions protect simultaneous edits. `hidden` is reversible. Does not remove the source, change Threads or touch general Networks.
+- POST (GitHub Actions): bank workflow, main, matching repo/owner/run ID & number; compare immutable payload digest on repeat, do not overwrite decisions. One replay workflow may deliver only run #9 = 53281052989, immutable artifact 18459875430; any other historical import requires an explicit contract change. No media, transcripts, author fields or raw candidates.
+- Rollback: disable producer publication first, revert desktop client independently. Stop/disable this dedicated function; leave its RLS-protected table and operator decisions intact. Do not drop cloud data during rollback.
