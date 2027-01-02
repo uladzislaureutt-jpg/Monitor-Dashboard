@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PublicationLink, WorkroomConfig, WorkroomLocalItem, WorkroomMessage, WorkroomProfile, WorkroomSession } from "../types";
 import { useI18n } from "../i18n";
-import { clearWorkroomConfig, clearWorkroomSession, createWorkroomMessage, deleteWorkroomMessage, getWorkroomProfile, ensureWorkroomSession, listWorkroomMessages, listWorkroomContacts, listWorkroomConversation, listWorkroomUnread, loadCachedMessages, loadWorkroomConfig, loadWorkroomSession, markWorkroomRead, markConversationRead, sendWorkroomPrivateMessage, saveWorkroomConfig, saveWorkroomSession, signInWorkroom, updateWorkroomProfileName, hydrateWorkroomPersistence, type WorkroomContact } from "../workroom";
+import { clearWorkroomConfig, clearWorkroomSession, createWorkroomMessage, deleteWorkroomMessage, getWorkroomProfile, ensureWorkroomSession, listWorkroomMessages, listWorkroomContacts, listWorkroomConversation, listWorkroomUnread, loadCachedMessages, loadWorkroomConfig, loadWorkroomSession, markWorkroomRead, markConversationRead, sendWorkroomPrivateMessage, saveWorkroomConfig, saveWorkroomSession, signInWorkroom, updateWorkroomProfileName, hydrateWorkroomPersistence, type WorkroomContact, type CommonFeedSnapshot } from "../workroom";
 import { desktopApi } from "../api";
 const LEGACY_STORAGE_KEY="monitor-dashboard-workroom-local-notes-v1";
 function loadLegacyItems():WorkroomLocalItem[]{try{const raw=localStorage.getItem(LEGACY_STORAGE_KEY);return raw?JSON.parse(raw) as WorkroomLocalItem[]:[]}catch{return[]}}
@@ -18,10 +18,11 @@ export function WorkroomDrawer({open,onClose,onUnreadChange}:{open:boolean;onClo
  const [privateError, setPrivateError] = useState("");
  const [focused, setFocused] = useState(() => document.hasFocus() && !document.hidden);
  const request = useRef<AbortController | null>(null);
+ const commonFeed = useRef<CommonFeedSnapshot | null>(null);
  const contactsRefreshedAt = useRef(0);
  const userId = session?.userId;
  const contact = contacts.find((item) => item.id === peer);
- useEffect(() => { contactsRefreshedAt.current = 0; }, [config, userId]);
+ useEffect(() => { contactsRefreshedAt.current = 0; commonFeed.current = null; }, [config, userId]);
 
  useEffect(() => {
   let cancelled = false;
@@ -67,8 +68,9 @@ export function WorkroomDrawer({open,onClose,onUnreadChange}:{open:boolean;onClo
       await markConversationRead(config, activeSession, items, signal);
      }
     } else {
-     const result = await listWorkroomMessages(config, activeSession, signal);
+     const result = await listWorkroomMessages(config, activeSession, signal, silent ? commonFeed.current : null);
      if (signal.aborted) return;
+     commonFeed.current = result.snapshot;
      setMessages(result.messages);
      if (focused && result.messages.length) {
       markWorkroomRead(config, userId, result.messages[0].createdAt);
@@ -96,8 +98,11 @@ export function WorkroomDrawer({open,onClose,onUnreadChange}:{open:boolean;onClo
   } catch (reason) {
    if (signal.aborted) return;
    const message = String(reason);
+   if (message.includes("WORKROOM_403") || message.includes("AUTH_REQUIRED")) {
+    commonFeed.current = null; setMessages([]); setConversation(null);
+   }
    if (message.includes("AUTH_REQUIRED")) {
-    setSession(null); setProfile(null); setMessages([]); setConversation(null);
+    setSession(null); setProfile(null);
    }
    setStatus("offline");
    if (!silent) setError(message);
@@ -137,6 +142,7 @@ export function WorkroomDrawer({open,onClose,onUnreadChange}:{open:boolean;onClo
  const sorted=useMemo(()=>[...messages].sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.createdAt.localeCompare(a.createdAt)),[messages]);
  async function login(){if(!email.trim()||!password)return;setBusy(true);setError("");try{const next=await signInWorkroom(config,email.trim(),password);setSession(next);setPassword("");const identity=await getWorkroomProfile(config,next);setProfile(identity.profile);setProfileName(identity.profile.displayName);setEditingName(!identity.profile.nameConfirmed);setSession(identity.session);saveWorkroomSession(identity.session);setStatus("online");window.dispatchEvent(new Event("monitor:workroom-session-changed"))}catch(reason){setError(String(reason))}finally{setBusy(false)}}
  function resetConversations() {
+  commonFeed.current = null;
   request.current?.abort();
   setPeer(""); setContacts([]); setPrivateDrafts({}); setConversation(null);
   setUnread({common: 0, contacts: {}}); setPrivateError("");
