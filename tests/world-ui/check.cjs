@@ -31,6 +31,16 @@ const fs=require('node:fs');
  await page.evaluate(()=>{window.__budgetLimit=320;window.dispatchEvent(new CustomEvent('monitor:status-updated',{detail:{monitorKey:'world_trends'}}));});
  await page.waitForFunction(()=>document.querySelector('.world-budget-panel')?.textContent.includes('320'));
  assert.equal(await page.evaluate(()=>window.__budgetReads),priorReads+1);
+ for(const [kind,balance] of [['grant','987 кредитов'],['zero','0 кредитов'],['legacy','147 запросов'],['mismatch','987 запросов']]){
+  await page.goto('http://127.0.0.1:1422/tests/world-ui/?budgets&perigon='+kind);
+  const perigon=page.locator('.world-budget-table tbody tr').filter({has:page.locator('td:first-child b',{hasText:'Perigon'})});
+  await perigon.waitFor();
+  assert.equal(await perigon.locator('td').nth(0).locator('small').innerText(),'запросов');
+  assert.equal(await perigon.locator('td').nth(1).locator('b').innerText(),'Осталось 3 / 4');
+  assert.equal(await perigon.locator('td').nth(2).locator('b').innerText(),'Осталось 23 / 30');
+  assert.equal(await perigon.locator('td').nth(3).locator('b').innerText(),balance);
+  assert.equal(await page.locator('.world-budget-table tbody tr').count(),3);
+ }
  await page.goto('http://127.0.0.1:1422/tests/world-ui/?budgets&empty');await page.getByText('Данные лимитов ещё не получены. Выполните синхронизацию.').waitFor();assert.equal(await page.locator('.world-budget-table').count(),0);
  console.log(JSON.stringify({passed:true,periods:[1,3,7],uniqueHeadlines:55,catalogSizes:[11,15],photosConditional:true,photoDiversity:true,zoomGeometry:true,archiveIsolated:true,consoleErrors:errors}));await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});
