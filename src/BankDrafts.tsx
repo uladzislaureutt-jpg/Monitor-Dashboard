@@ -1,5 +1,6 @@
 import { BankTikTok } from "./BankTikTok";
 import { newCache, socialPart } from "./bankTikTokData";
+import { BankSocialControl } from "./BankSocialControl";
 import { BankControl } from "./BankControl";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { desktopApi } from "./api";
@@ -165,7 +166,7 @@ export function BankDrafts({token,room,query}:{token:string;room:ReactNode;query
     <section className="view-heading"><div><div className="eyebrow dark">BANK-BB</div><h2>{page==="dashboard"?tr("Мониторинг банковского сектора","Маніторынг банкаўскага сектара"):menu.find(x=>x[0]===page)?.[2]}</h2>
      {draft&&!socialPart(part)&&<p>{tr("Выпуск","Выпуск")} · {date(draft.start)} – {date(draft.end)} · {draft.mode==="reviewed"?tr("После редактуры","Пасля рэдагавання"):tr("Автоматический отбор","Аўтаматычны адбор")}</p>}</div>
      <button className="secondary-button" disabled={busy} onClick={()=>socialOnly?refreshSocial(x=>x+1):refresh(x=>x+1)}>{busy?tr("Загрузка…","Загрузка…"):tr("Обновить","Абнавіць")}</button></section>
-    {page==="data"&&<BankControl token={token} labels={labels} done={()=>{setRid("");refresh(x=>x+1)}}/>}
+    {page==="data"&&<><BankControl token={token} labels={labels} done={()=>{setRid("");refresh(x=>x+1)}}/><BankSocialControl token={token}/></>}
     {error&&<div role="alert" className="panel">{tr("Действие не выполнено. Проверьте подключение и обновите данные.","Дзеянне не выканана. Праверце падключэнне і абнавіце даныя.")}</div>}
     {!socialPart(part)&&!busy&&!draft&&!error&&<div className="panel">{tr("Выпусков пока нет","Выпускаў пакуль няма")}</div>}
     {page==="archive"&&<select className="bank-select" value={rid||runs[0]?.run_id||""} onChange={e=>setRid(e.target.value)}>{runs.map(r=><option key={r.run_id} value={r.run_id}>{date(r.window_start)} – {date(r.window_end)} · {r.run_id}</option>)}</select>}

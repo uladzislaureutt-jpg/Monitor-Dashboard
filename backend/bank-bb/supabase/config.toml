@@ -2,3 +2,6 @@
 project_id = "caskauzffgfjxiwiexhf"
 [functions.bank-tiktok]
 verify_jwt = false
+
+[functions.bank-social-control]
+verify_jwt = false
